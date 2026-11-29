@@ -1,5 +1,8 @@
 # Syncbox Neon runtime pilot — 2026-11-29
 
+Historical pilot report. Superseded for current deployment/media configuration
+by [PRODUCTION_REPORT.md](PRODUCTION_REPORT.md).
+
 Production hosting, production Worker bindings/secrets and Firebase source data
 remain unchanged. Work is on git branch `migration/neon-pilot` and Neon branch
 `br-mute-bar-bi4p5vpb`, project `weathered-sea-24652542`. No paid-plan upgrade.

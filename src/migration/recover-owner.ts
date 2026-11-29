@@ -26,7 +26,7 @@ button.addEventListener('click', async () => {
     if (!response.ok) throw new Error(result.error || 'Không xác minh được phiên.');
     if (result.uid !== expectedUID || !result.token || !/^[a-f0-9]{64}$/.test(result.token)) throw new Error('Phiên trả về không khớp tài khoản cũ.');
     localStorage.setItem('syncbox:neon:pilot-session', JSON.stringify({ uid: result.uid, token: result.token, endpoint }));
-    status.textContent = `Đã xác minh và giữ danh tính cũ cho bản thử Neon. Tìm thấy ${result.ownedRooms?.length || 0} phòng bạn là Owner trong bản sao.`;
+    status.textContent = `Đã xác minh và giữ danh tính cũ trên Neon. Tìm thấy ${result.ownedRooms?.length || 0} phòng bạn là Owner.`;
     for (const room of result.ownedRooms || []) { const item = document.createElement('li'); item.textContent = `${room.roomId} — ${room.name}`; rooms.append(item); }
   } catch (error) { status.textContent = error instanceof Error ? error.message : 'Không xác minh được phiên.'; }
   finally { button.disabled = false; fileButton.disabled = false; }
@@ -46,13 +46,13 @@ fileButton.addEventListener('click', async () => {
     // Check browser storage before consuming the single-use grant.
     localStorage.setItem('syncbox:neon:storage-check', '1');
     localStorage.removeItem('syncbox:neon:storage-check');
-    status.textContent = 'Đang khôi phục danh tính Owner trên bản thử Neon…';
+    status.textContent = 'Đang khôi phục danh tính Owner trên Neon…';
     const response = await fetch(`${endpoint}/api/identity/recovery`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: grant.token }) });
     const result = await response.json() as { uid?: string; token?: string; error?: string };
     if (!response.ok) throw Error(result.error || 'Khôi phục thất bại.');
     if (!result.uid || !result.token || !/^[a-f0-9]{64}$/.test(result.token)) throw Error('Phản hồi phiên không hợp lệ.');
     localStorage.setItem('syncbox:neon:pilot-session', JSON.stringify({ uid: result.uid, token: result.token, endpoint }));
-    status.textContent = `Đã khôi phục danh tính Owner của phòng ${grant.roomId} trên bản thử Neon. Firebase không bị thay đổi.`;
+    status.textContent = `Đã khôi phục danh tính Owner của phòng ${grant.roomId} trên Neon. Firebase không bị thay đổi.`;
     diagnostics.textContent = 'Phiên Neon đã lưu trên trình duyệt này. Không gửi tệp khôi phục hoặc dữ liệu phiên vào chat.';
     fileInput.value = '';
     rooms.replaceChildren();

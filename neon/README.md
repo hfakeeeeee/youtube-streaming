@@ -1,7 +1,8 @@
 # Syncbox migration checkpoint
 
-Status: data imported/verified, Owner recovery confirmed, and selectable Neon room
-backend/realtime implemented. Production still uses Firebase. See
+Status: production cutover authorized; current Neon data and recovered Owner
+session retained. See [PRODUCTION_REPORT.md](PRODUCTION_REPORT.md) for the
+official deployment and rollback procedure. Historical pilot details follow. See
 [RUNTIME_REPORT.md](RUNTIME_REPORT.md) for current behavior and media setup;
 [PILOT_REPORT.md](PILOT_REPORT.md) records data/identity migration. The assessment
 below describes the initial inventory.

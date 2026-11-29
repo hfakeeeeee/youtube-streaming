@@ -9,19 +9,41 @@ if (
   throw Error('Unexpected test target');
 const sql = neon(process.env.NEON_DATABASE_URL);
 const base = process.env.NEON_TEST_BASE || 'http://localhost:5173';
-if (!['http://localhost:5173', 'https://hfakeeeeee.github.io/syncbox-neon-pilot/'].includes(base))
+if (
+  ![
+    'http://localhost:5173',
+    'https://hfakeeeeee.github.io/syncbox-neon-pilot/',
+    'https://hfakeeeeee.github.io/youtube-streaming/',
+  ].includes(base)
+)
   throw Error('Unexpected browser test origin');
+const media = process.env.NEON_TEST_MEDIA === '1';
 const browser = await chromium.launch({
   executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
   headless: true,
+  ...(media
+    ? {
+        args: [
+          '--use-fake-device-for-media-stream',
+          '--use-fake-ui-for-media-stream',
+          '--autoplay-policy=no-user-gesture-required',
+        ],
+      }
+    : {}),
 });
 const contexts = [],
   sessions = [],
   firebaseRequests = [];
 let room;
 try {
-  const owner = await browser.newContext({ viewport: { width: 1440, height: 1000 } }),
-    guest = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  const owner = await browser.newContext({
+      viewport: { width: 1440, height: 1000 },
+      ...(media ? { permissions: ['microphone'] } : {}),
+    }),
+    guest = await browser.newContext({
+      viewport: { width: 1440, height: 1000 },
+      ...(media ? { permissions: ['microphone'] } : {}),
+    });
   contexts.push(owner, guest);
   for (const context of contexts) {
     context.on('request', (request) => {
@@ -34,17 +56,18 @@ try {
     });
     // This verifies room/queue UI over the real Neon API, independent of the
     // production YouTube key. Media playback itself is a separate live check.
-    await context.route('**/api/videos/dQw4w9WgXcQ', (route) =>
-      route.fulfill({
-        json: {
-          id: 'dQw4w9WgXcQ',
-          title: 'Pilot queue smoke',
-          channel: 'Test',
-          thumbnail: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
-          duration: 200,
-        },
-      }),
-    );
+    if (!media)
+      await context.route('**/api/videos/dQw4w9WgXcQ', (route) =>
+        route.fulfill({
+          json: {
+            id: 'dQw4w9WgXcQ',
+            title: 'Pilot queue smoke',
+            channel: 'Test',
+            thumbnail: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+            duration: 200,
+          },
+        }),
+      );
   }
   const a = await owner.newPage(),
     b = await guest.newPage();
@@ -70,7 +93,11 @@ try {
     .getByPlaceholder('Tìm bài hoặc dán liên kết')
     .fill('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
   await a.getByPlaceholder('Tìm bài hoặc dán liên kết').press('Enter');
-  await expect(b.getByText('Pilot queue smoke', { exact: true }).first()).toBeVisible({
+  await expect(
+    b
+      .getByText(media ? /Never Gonna Give You Up/i : 'Pilot queue smoke', { exact: !media })
+      .first(),
+  ).toBeVisible({
     timeout: 30000,
   });
   await a.getByRole('button', { name: /^Trò chuyện/ }).click();
@@ -88,6 +115,28 @@ try {
   await a.reload({ waitUntil: 'domcontentloaded' });
   await a.getByRole('button', { name: 'Mở thành viên và trò chuyện thoại' }).click();
   await expect(a.getByRole('heading', { name: /^OWNER/ })).toBeVisible({ timeout: 30000 });
+  if (media) {
+    await b.getByRole('button', { name: 'Mở thành viên và trò chuyện thoại' }).click();
+    await a.locator('.voice-join').click();
+    await expect(a.getByText('Voice đã kết nối', { exact: true }).first()).toBeVisible({
+      timeout: 30000,
+    });
+    await b.locator('.voice-join').click();
+    await expect(b.getByText('Voice đã kết nối', { exact: true }).first()).toBeVisible({
+      timeout: 30000,
+    });
+    await expect
+      .poll(
+        async () => {
+          const rows =
+            await sql`SELECT data FROM syncbox_private.documents WHERE path=${'rooms/' + room + '/voice'}`;
+          return Object.values(rows[0]?.data || {}).filter((value) => value._neonRuntime === true)
+            .length;
+        },
+        { timeout: 30000 },
+      )
+      .toBe(2);
+  }
   assertNoFirebase();
   console.log(
     JSON.stringify({
@@ -98,7 +147,8 @@ try {
       queue: true,
       chat: true,
       firebaseRequests: 0,
-      mediaMetadataMocked: true,
+      mediaMetadataMocked: !media,
+      ...(media ? { liveVoiceParticipants: 2 } : {}),
       room,
     }),
   );

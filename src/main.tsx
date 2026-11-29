@@ -7,7 +7,7 @@ import '@fontsource/inter/600.css';
 import '@fontsource/inter/700.css';
 import './styles.css';
 
-if(import.meta.env.VITE_DATA_BACKEND==='neon')document.title='Syncbox Neon · Bản thử';
+if(import.meta.env.VITE_DATA_BACKEND==='neon')document.title=import.meta.env.VITE_RELEASE_CHANNEL==='production'?'Syncbox — nghe cùng nhau':'Syncbox Neon · Bản thử';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

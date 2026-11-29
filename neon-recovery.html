@@ -3,15 +3,15 @@
   <head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><meta name="robots" content="noindex,nofollow" /><title>Syncbox — Giữ quyền Owner</title></head>
   <body>
     <main style="max-width:640px;margin:64px auto;padding:24px;font:16px/1.6 system-ui">
-      <h1>Giữ quyền Owner cho bản thử Neon</h1>
-      <p>Mở trang này bằng đúng trình duyệt và hồ sơ đã dùng để tạo phòng Syncbox. Bước này xác minh phiên Firebase cũ và lưu phiên riêng cho bản thử Neon. Phòng Firebase vẫn hoạt động như hiện tại.</p>
+      <h1>Giữ quyền Owner trên Neon</h1>
+      <p>Mở trang này bằng đúng trình duyệt và hồ sơ đã dùng để tạo phòng Syncbox. Bước này xác minh phiên Firebase cũ và lưu phiên Neon. Dữ liệu nguồn Firebase không bị chỉnh sửa.</p>
       <button id="recover" type="button">Xác minh phiên và giữ quyền Owner</button>
       <p id="status" role="status" aria-live="polite">Chưa xác minh.</p>
       <p id="diagnostics" style="font-size:13px;color:#555">Recovery v2 · Chỉ đọc phiên đã lưu; không khởi tạo lại Firebase Auth.</p>
       <ul id="rooms"></ul>
       <hr />
       <h2>Khôi phục sau khi xóa dữ liệu trình duyệt</h2>
-      <p>Nếu quản trị viên đã cấp tệp khôi phục cho phòng của bạn, chọn tệp đó để nhận lại danh tính Owner trên bản thử Neon. Tệp chỉ dùng được một lần.</p>
+      <p>Nếu quản trị viên đã cấp tệp khôi phục cho phòng của bạn, chọn tệp đó để nhận lại danh tính Owner trên Neon. Tệp chỉ dùng được một lần.</p>
       <label>Tệp khôi phục Owner <input id="recovery-file" type="file" accept=".json,application/json" /></label>
       <button id="recover-file" type="button">Khôi phục bằng tệp</button>
       <p>Không xóa dữ liệu trình duyệt trước khi chuyển xong. Không chia sẻ token hoặc dữ liệu phiên đăng nhập.</p>
