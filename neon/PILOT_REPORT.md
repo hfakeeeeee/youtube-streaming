@@ -83,6 +83,27 @@ is public. Mutation routes are not implemented yet. Browser origin checks and
 a database-backed 30-request/minute/IP limit protect the pilot endpoints.
 
 Actual Owner recovery still needs testing in the user's original browser profile.
+The user subsequently confirmed clearing all data for the GitHub Pages origin;
+v2 reports all three stores empty. Without another surviving session, browser
+Firebase credentials cannot be reconstructed from the room's stored owner UID.
+
+Administrator recovery was prepared for the explicitly identified room DT9QBW.
+The imported UID owns exactly one room. `002_admin_recovery.sql` and
+`scripts/issue-owner-recovery.mjs DT9QBW` issue a 256-bit, single-use, 24-hour grant
+to an ignored local JSON file. Only its hash is stored in the private grant table.
+No public endpoint can issue grants, and a room code alone cannot redeem one.
+The recovery page accepts that file and calls `/api/identity/recovery`.
+One SQL statement consumes the grant and creates an `admin_recovery` session
+for the original UID, checking the imported room still has that owner. No room
+or Firebase ownership fields are rewritten. The trial session remains valid for
+30 days. The administrator can issue another grant if browser storage is lost again.
+
+`node --env-file=.env.migration.local --import=tsx scripts/test-recovery-grant.ts`
+verified real PostgreSQL redemption, original UID, replay rejection, expiry,
+and changed-owner mismatch; all test data was rolled back. The real user's
+grant was not consumed by testing. Source browser session recovery is no longer
+required for this administrator-approved path.
+
 Do not clear browser data before migration is complete. Future production auth
 must define renewal/revocation and multi-device recovery. Standard JWT verification
 does not itself detect a Firebase account revoked after token issuance; this

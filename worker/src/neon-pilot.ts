@@ -1,5 +1,6 @@
 import { neon } from '@neondatabase/serverless';
 import { recoverFirebaseIdentity } from './recover-firebase';
+import { redeemGrantSQL } from './recovery-grant';
 
 interface Env { NEON_DATABASE_URL: string; ALLOWED_ORIGINS: string; FIREBASE_WEB_API_KEY?: string }
 const project = 'weathered-sea-24652542';
@@ -27,7 +28,7 @@ export default {
       const window = Math.floor(Date.now() / 60000);
       const limited = await sql`INSERT INTO syncbox_private.rate_limits(fingerprint,window_id,requests) VALUES(${fingerprint},${window},1) ON CONFLICT(fingerprint,window_id) DO UPDATE SET requests=syncbox_private.rate_limits.requests+1 WHERE syncbox_private.rate_limits.requests<30 RETURNING requests`;
       if (!limited.length) return reply({ error: 'Too many requests' }, 429);
-      if (url.pathname === '/api/identity/firebase' && request.method === 'POST') {
+      if (['/api/identity/firebase', '/api/identity/recovery'].includes(url.pathname) && request.method === 'POST') {
         if (!origin) return reply({ error: 'Browser origin required' }, 403);
         // Bounded body read even if Content-Length is absent or dishonest.
         if (!request.body) return reply({ error: 'Missing token' }, 400);
@@ -36,6 +37,16 @@ export default {
         const decoder = new TextDecoder();
         for (;;) { const part = await reader.read(); if (part.done) break; bytes += part.value.byteLength; if (bytes > 16384) { await reader.cancel(); return reply({ error: 'Request too large' }, 413); } text += decoder.decode(part.value, { stream: true }); }
         text += decoder.decode();
+        if (url.pathname === '/api/identity/recovery') {
+          let grant: string;
+          try { const body=JSON.parse(text); if(typeof body?.token!=='string'||!(/^[a-f0-9]{64}$/.test(body.token))) throw Error(); grant=body.token; }
+          catch { return reply({error:'Tệp khôi phục không hợp lệ.'},400); }
+          const token=[...crypto.getRandomValues(new Uint8Array(32))].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+          const recovered=await sql.query(redeemGrantSQL,[await hash(grant),await hash(token)]);
+          if(!recovered.length) return reply({error:'Tệp khôi phục đã dùng, hết hạn hoặc không hợp lệ.'},401);
+          const uid=String(recovered[0].uid);
+          return reply({uid,token,expiresIn:2592000});
+        }
         let uid: string;
         try { const body = JSON.parse(text); if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error(); uid = await recoverFirebaseIdentity(body, env.FIREBASE_WEB_API_KEY); } catch { return reply({ error: 'Không xác minh được phiên Firebase đã lưu. Giữ tab Owner đang mở và báo lại lỗi; không xóa dữ liệu trình duyệt.' }, 401); }
         const session = [...crypto.getRandomValues(new Uint8Array(32))].map(byte => byte.toString(16).padStart(2, '0')).join('');

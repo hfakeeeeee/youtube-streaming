@@ -8,6 +8,7 @@ const endpoint = 'https://syncbox-neon-pilot.huynguyenquoc-work.workers.dev';
 
 button.addEventListener('click', async () => {
   button.disabled = true;
+  fileButton.disabled = true;
   rooms.replaceChildren();
   status.textContent = 'Đang xác minh phiên hiện tại…';
   try {
@@ -28,5 +29,33 @@ button.addEventListener('click', async () => {
     status.textContent = `Đã xác minh và giữ danh tính cũ cho bản thử Neon. Tìm thấy ${result.ownedRooms?.length || 0} phòng bạn là Owner trong bản sao.`;
     for (const room of result.ownedRooms || []) { const item = document.createElement('li'); item.textContent = `${room.roomId} — ${room.name}`; rooms.append(item); }
   } catch (error) { status.textContent = error instanceof Error ? error.message : 'Không xác minh được phiên.'; }
-  finally { button.disabled = false; }
+  finally { button.disabled = false; fileButton.disabled = false; }
+});
+
+const fileButton = document.querySelector<HTMLButtonElement>('#recover-file')!;
+const fileInput = document.querySelector<HTMLInputElement>('#recovery-file')!;
+fileButton.addEventListener('click', async () => {
+  if (fileButton.disabled) return;
+  fileButton.disabled = true;
+  button.disabled = true;
+  try {
+    const file = fileInput.files?.[0];
+    if (!file || file.size > 16384) throw Error('Chọn đúng tệp khôi phục JSON được cấp cho bạn.');
+    const grant = JSON.parse(await file.text()) as { type?: string; endpoint?: string; roomId?: string; token?: string };
+    if (grant.type !== 'syncbox-owner-recovery-v1' || grant.endpoint !== endpoint || typeof grant.token !== 'string' || !/^[a-f0-9]{64}$/.test(grant.token)) throw Error('Tệp khôi phục không hợp lệ.');
+    // Check browser storage before consuming the single-use grant.
+    localStorage.setItem('syncbox:neon:storage-check', '1');
+    localStorage.removeItem('syncbox:neon:storage-check');
+    status.textContent = 'Đang khôi phục danh tính Owner trên bản thử Neon…';
+    const response = await fetch(`${endpoint}/api/identity/recovery`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: grant.token }) });
+    const result = await response.json() as { uid?: string; token?: string; error?: string };
+    if (!response.ok) throw Error(result.error || 'Khôi phục thất bại.');
+    if (!result.uid || !result.token || !/^[a-f0-9]{64}$/.test(result.token)) throw Error('Phản hồi phiên không hợp lệ.');
+    localStorage.setItem('syncbox:neon:pilot-session', JSON.stringify({ uid: result.uid, token: result.token, endpoint }));
+    status.textContent = `Đã khôi phục danh tính Owner của phòng ${grant.roomId} trên bản thử Neon. Firebase không bị thay đổi.`;
+    diagnostics.textContent = 'Phiên Neon đã lưu trên trình duyệt này. Không gửi tệp khôi phục hoặc dữ liệu phiên vào chat.';
+    fileInput.value = '';
+    rooms.replaceChildren();
+  } catch (error) { status.textContent = error instanceof Error ? error.message : 'Không khôi phục được phiên.'; }
+  finally { fileButton.disabled = false; button.disabled = false; }
 });
