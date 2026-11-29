@@ -58,6 +58,11 @@ Teams bot data writes in the preserved legacy Worker are not migrated to Neon;
 the source snapshots contain no Teams bindings. Any future Teams integration
 needs an explicit Neon adapter before use.
 
+The Neon cron currently removes expired sessions/rate-limit records only. It
+does not yet replace the legacy daily deletion of expired rooms. The shared
+client rejects entry to expired rooms; their archived records may remain in
+Neon until a dedicated cleanup is added.
+
 ## Release result
 
 - Release commit: `e3cee825554062e37c822abe61a71299ccd4bbc3`.
