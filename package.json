@@ -3,9 +3,12 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "packageManager": "npm@10.9.3",
   "scripts": {
     "dev": "vite",
+    "dev:neon": "vite --mode neon",
     "build": "tsc -b && vite build",
+    "build:neon": "tsc -b && vite build --mode neon --outDir dist-neon",
     "lint": "eslint .",
     "test": "tsx --test src/lib/youtube.test.ts src/lib/app-check-request.test.ts",
     "test:migration": "node --test scripts/syncbox-data.test.mjs && tsx --test worker/test/*.test.ts scripts/cached-session.test.ts",
@@ -21,6 +24,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",
+    "@playwright/test": "^1.65.1",
     "@types/node": "^22.10.5",
     "@types/react": "^19.0.6",
     "@types/react-dom": "^19.0.3",

@@ -112,6 +112,7 @@ const EMPTY_PLAYBACK: PlaybackState = {
   revision: 0,
   changedBy: '',
 };
+const backendLabel=import.meta.env.VITE_DATA_BACKEND==='neon'?'Neon':'Firebase';
 
 const SPONSOR_CATEGORY_OPTIONS = [
   ['sponsor', 'Sponsor'],
@@ -217,9 +218,10 @@ function HomePage() {
 
   useEffect(() => {
     if (!firebaseConfigured) return;
+    let active=true;
     let unsubscribe: (() => void) | undefined;
-    void ensureUser().then(() => { unsubscribe = subscribePublicRooms(setPublicRooms); }).catch(() => undefined);
-    return () => unsubscribe?.();
+    void ensureUser().then(() => { if(active)unsubscribe = subscribePublicRooms(setPublicRooms); }).catch(() => undefined);
+    return () => {active=false;unsubscribe?.();};
   }, []);
 
   function saveName() {
@@ -286,7 +288,7 @@ function HomePage() {
           </div>
           <h2 className="entry-title">{entryMode === 'create' ? 'Mở một không gian chung.' : 'Cùng vào phòng của bạn bè.'}</h2>
           {!firebaseConfigured && (
-            <div className="setup-warning"><Settings2 size={18} /><div><strong>Cần cấu hình Firebase</strong><span>Sao chép .env.example thành .env.local và điền thông tin dự án.</span></div></div>
+            <div className="setup-warning"><Settings2 size={18} /><div><strong>Cần cấu hình {backendLabel}</strong><span>Kiểm tra cấu hình kết nối của ứng dụng.</span></div></div>
           )}
           <form className="entry-form" onSubmit={entryMode === 'create' ? handleCreate : handleJoin} aria-busy={busy}>
             <label htmlFor="entry-name">Tên của bạn<input id="entry-name" autoComplete="nickname" value={name} onChange={(event) => setName(event.target.value)} placeholder="Ví dụ: Huy" maxLength={32} required disabled={busy} /></label>
@@ -1046,6 +1048,8 @@ function RoomPage({ roomId }: { roomId: string }) {
     if (voiceState !== 'connected' && voiceState !== 'reconnecting') return;
     void voiceClientRef.current?.sync(voicePresences);
   }, [voicePresences, voiceState]);
+
+  useEffect(()=>{if(error)void voiceClientRef.current?.leave().catch(()=>undefined);},[error]);
 
   useEffect(() => {
     if (voiceState === 'connected') {
@@ -2422,7 +2426,7 @@ function RoomPage({ roomId }: { roomId: string }) {
             </div>
             <div className="connection-services">
               <article className={connected === false ? 'error' : connected === null ? 'loading' : 'ok'}>
-                <i /><div><strong>Phòng Firebase</strong><span>{connected === false ? 'Mất kết nối · đang tự thử lại' : connected === null ? 'Đang thiết lập kết nối' : 'Realtime Database đã kết nối'}</span></div>
+                <i /><div><strong>Phòng {backendLabel}</strong><span>{connected === false ? 'Mất kết nối · đang tự thử lại' : connected === null ? 'Đang thiết lập kết nối' : `${backendLabel} đã kết nối`}</span></div>
                 {connected === false && <button onClick={() => window.location.reload()}><RefreshCw size={13} /> Tải lại</button>}
               </article>
               <article className={playerConnectionState === 'idle' ? 'idle' : playerConnectionState === 'error' ? 'error' : playerConnectionState === 'attention' || playerConnectionState === 'loading' ? 'loading' : 'ok'}>
@@ -2445,7 +2449,7 @@ function RoomPage({ roomId }: { roomId: string }) {
               </dl>
               {diagnosticSummary.total === 0 && <p>Chưa có đủ dữ liệu. Thống kê sẽ xuất hiện khi phòng bắt đầu phát nhạc.</p>}
             </div>
-            <div className="connection-note"><ShieldCheck size={15} /><span>Firebase tự nối lại và đồng bộ thành viên; player tự fallback rồi tải lại cục bộ tối đa 3 lần; voice tự kết nối lại tối đa 2 lần trước khi cần thao tác thủ công.</span></div>
+            <div className="connection-note"><ShieldCheck size={15} /><span>{backendLabel} tự nối lại và đồng bộ thành viên; player tự fallback rồi tải lại cục bộ tối đa 3 lần; voice tự kết nối lại tối đa 2 lần trước khi cần thao tác thủ công.</span></div>
           </section>
         </div>
       )}
@@ -2473,7 +2477,7 @@ function RoomPage({ roomId }: { roomId: string }) {
               <article><i><MessageCircle /></i><div><strong>Chat</strong><span>Badge hiển thị tin chưa đọc và tự xóa khi bạn mở chat hoặc cuộn xuống cuối.</span></div></article>
               <article><i><Bell /></i><div><strong>Thông báo</strong><span>Bật bằng nút chuông trên header để nhận chat mới, thay đổi quyền và voice mute khi tab chạy nền.</span></div></article>
               <article><i><AudioWaveform /></i><div><strong>Media Session</strong><span>Hiển thị bài trên màn hình khóa; Play, Pause và Next phụ thuộc việc trình duyệt có chuyển action từ YouTube iframe cho Syncbox hay không.</span></div></article>
-              <article><i><WifiOff /></i><div><strong>Trạng thái kết nối</strong><span>Bấm vào số người đang nghe trên header để kiểm tra Firebase, player, voice và chạy phục hồi thủ công.</span></div></article>
+              <article><i><WifiOff /></i><div><strong>Trạng thái kết nối</strong><span>Bấm vào số người đang nghe trên header để kiểm tra {backendLabel}, player, voice và chạy phục hồi thủ công.</span></div></article>
               <article><i><Crown /></i><div><strong>Chuyển Owner</strong><span>Owner bấm biểu tượng vương miện cạnh một thành viên online; Owner cũ sẽ trở thành Co-host.</span></div></article>
               <article><i><Sparkles /></i><div><strong>SponsorBlock</strong><span>Tự bỏ qua sponsor và các phân đoạn cộng đồng đã đánh dấu.</span></div></article>
               <article><i><Mic /></i><div><strong>Voice Lounge</strong><span>Bấm Tham gia trong danh sách thành viên và cho phép trình duyệt dùng microphone.</span></div></article>

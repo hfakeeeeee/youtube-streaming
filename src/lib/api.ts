@@ -14,7 +14,8 @@ export interface SearchQuota {
 
 async function getJson<T>(path: string): Promise<T> {
   if (!baseUrl) throw new Error('Chưa cấu hình VITE_API_BASE_URL');
-  const response = await appCheckRequest(`${baseUrl}${path}`, {}, getFirebaseAppCheckToken);
+  const headers=import.meta.env.VITE_DATA_BACKEND==='neon'?{Authorization:`Bearer ${await getFirebaseIdToken()}`} : undefined;
+  const response = await appCheckRequest(`${baseUrl}${path}`, {headers}, getFirebaseAppCheckToken);
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error((body as { error?: string }).error ?? 'Yêu cầu thất bại');
   return body as T;

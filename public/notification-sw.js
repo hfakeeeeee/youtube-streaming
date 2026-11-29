@@ -1,6 +1,8 @@
+const CACHE_PREFIX = `syncbox-shell:${new URL(self.registration.scope).pathname}:`;
+const CACHE_NAME = `${CACHE_PREFIX}v1`;
 self.addEventListener('install', (event) => {
   const base = new URL('./', self.registration.scope);
-  event.waitUntil(caches.open('syncbox-shell-v2').then((cache) => cache.addAll([
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll([
     base.href,
     new URL('site.webmanifest', base).href,
     new URL('favicon.svg', base).href,
@@ -10,7 +12,7 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(caches.keys().then((keys) => Promise.all(
-    keys.filter((key) => key.startsWith('syncbox-shell-') && key !== 'syncbox-shell-v2').map((key) => caches.delete(key)),
+    keys.filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME).map((key) => caches.delete(key)),
   )).then(() => self.clients.claim()));
 });
 
@@ -23,7 +25,7 @@ self.addEventListener('fetch', (event) => {
     const fallback = new URL('./', self.registration.scope).href;
     event.respondWith(fetch(request).then(async (response) => {
       if (response.ok) {
-        const cache = await caches.open('syncbox-shell-v2');
+        const cache = await caches.open(CACHE_NAME);
         await cache.put(fallback, response.clone());
       }
       return response;
@@ -33,7 +35,7 @@ self.addEventListener('fetch', (event) => {
 
   event.respondWith(caches.match(request).then((cached) => cached ?? fetch(request).then(async (response) => {
     if (response.ok && response.type === 'basic') {
-      const cache = await caches.open('syncbox-shell-v2');
+      const cache = await caches.open(CACHE_NAME);
       await cache.put(request, response.clone());
     }
     return response;
@@ -45,7 +47,7 @@ self.addEventListener('notificationclick', (event) => {
   const action = event.notification.data?.action;
   const targetUrl = event.notification.data?.url;
   event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clients) => {
-    const client = clients[0];
+    const client = clients.find((item) => item.url.startsWith(self.registration.scope));
     if (client) {
       await client.focus();
       client.postMessage({ type: 'syncbox-notification-click', action });

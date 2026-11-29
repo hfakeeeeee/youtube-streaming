@@ -3,8 +3,10 @@
 ## Result
 
 Full source snapshot copied to an isolated trial branch and verified. Production
-still uses Firebase. Room/chat/playback operations, realtime, presence and voice
-have not yet been ported; this is not a usable replacement app yet.
+still uses Firebase. The selectable Neon room/queue/chat/playback backend and
+WebSocket presence are now implemented and tested. Media handlers are adapted,
+but live YouTube search and voice require separate pilot Worker secrets.
+See [RUNTIME_REPORT.md](RUNTIME_REPORT.md) for the current implementation/checks.
 
 | Resource | Target |
 | --- | --- |
@@ -12,10 +14,11 @@ have not yet been ported; this is not a usable replacement app yet.
 | Trial branch | `br-mute-bar-bi4p5vpb` (`migration-pilot`) |
 | Untouched default branch | `br-quiet-night-bi3nv53l` (`main`) |
 | API | `https://syncbox-neon-pilot.huynguyenquoc-work.workers.dev` |
-| Identity recovery page | `https://hfakeeeeee.github.io/syncbox-neon-pilot/` |
+| Full trial app | `https://hfakeeeeee.github.io/syncbox-neon-pilot/` |
+| Identity recovery page | `https://hfakeeeeee.github.io/syncbox-neon-pilot/neon-recovery.html` |
 | Static hosting repo | `hfakeeeeee/syncbox-neon-pilot` |
 
-The hosting repo contains only the built recovery page and public SDK assets.
+The hosting repo contains only the built trial app/recovery page and public assets.
 No Firebase data, session tokens, database credentials, or migration snapshots
 were published. Production repository and Worker have not been redeployed.
 No plan upgrade or production environment changes were made.
@@ -78,11 +81,13 @@ It issues a 256-bit random 30-day pilot session, stores only SHA-256 in Neon, an
 returns the imported rooms owned by that UID. The browser stores the session at
 `syncbox:neon:pilot-session`; no credentials go in URLs or logs.
 
-Read-only `/api/me` and `/api/public-rooms` require that session. `/api/health`
-is public. Mutation routes are not implemented yet. Browser origin checks and
-a database-backed 30-request/minute/IP limit protect the pilot endpoints.
+`/api/me`, room APIs and WebSockets require that session. `/api/health` is public.
+Browser origin checks and separate identity/app/write/media rate limits protect
+the endpoints. PostgreSQL compare-and-swap serializes room writes; source-style
+permissions are checked server-side before every write and subscribed read.
 
-Actual Owner recovery still needs testing in the user's original browser profile.
+The user confirmed successful administrator Owner recovery; the database shows
+the DT9QBW grant redeemed and a corresponding active session.
 The user subsequently confirmed clearing all data for the GitHub Pages origin;
 v2 reports all three stores empty. Without another surviving session, browser
 Firebase credentials cannot be reconstructed from the room's stored owner UID.
@@ -121,9 +126,8 @@ unavailable/ambiguous persistence, preserving source records, expired-token refr
 rejection of mismatched identities and unverified refresh responses. Live v2 checks
 reject forged ID tokens and invalid refresh credentials with 401.
 
-Remaining: test actual Owner recovery, implement room APIs and realtime/presence,
-enforce roles/rate limits, wire the selectable frontend backend, migrate voice
-authorization, test two browsers and rollback, then publish a separate full trial.
+Remaining: configure the media secrets and test live search/audio/voice, have the
+user test the separate app on the company network, then explicitly plan cutover.
 The pilot Worker does not have production YouTube or SFU secrets; configure these
 explicitly or design a server integration. Do not silently disable production
 App Check or read production secrets from logs. Re-export and compare source data

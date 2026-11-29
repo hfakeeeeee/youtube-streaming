@@ -1,5 +1,6 @@
-interface Env {
-  YOUTUBE_API_KEY: string;
+export interface Env {
+  YOUTUBE_API_KEY?: string;
+  NEON_DATABASE_URL?: string;
   ALLOWED_ORIGINS: string;
   SEARCH_QUOTA?: KVNamespace;
   FIREBASE_DATABASE_URL?: string;
@@ -9,6 +10,8 @@ interface Env {
   CLOUDFLARE_REALTIME_APP_ID?: string;
   CLOUDFLARE_REALTIME_APP_SECRET?: string;
 }
+
+export {search,video,playlist,sponsor,readSearchQuota};
 
 interface SearchQuota {
   limit: number;
@@ -188,8 +191,8 @@ interface SessionDescription {
   sdp: string;
 }
 
-function voiceConfigured(env: Env): boolean {
-  return Boolean(env.FIREBASE_DATABASE_URL && env.CLOUDFLARE_REALTIME_APP_ID && env.CLOUDFLARE_REALTIME_APP_SECRET);
+export function voiceConfigured(env: Env): boolean {
+  return Boolean((env.FIREBASE_DATABASE_URL||env.NEON_DATABASE_URL) && env.CLOUDFLARE_REALTIME_APP_ID && env.CLOUDFLARE_REALTIME_APP_SECRET);
 }
 
 function validRoomId(value: unknown): value is string {
@@ -323,11 +326,11 @@ async function voicePresence(
   return response.json() as Promise<{ sessionId?: string; trackName?: string } | null>;
 }
 
-async function voice(request: Request, env: Env, pathname: string): Promise<unknown> {
+export async function voice(request: Request, env: Env, pathname: string, identity={authenticateRoomMember,voicePresence}): Promise<unknown> {
   if (!voiceConfigured(env)) throw new Error('Voice chat is not configured on the Worker');
   const body = await requestBody(request);
   if (!validRoomId(body.roomId)) throw new Error('Invalid room ID');
-  const { uid, token } = await authenticateRoomMember(request, env, body.roomId);
+  const { uid, token } = await identity.authenticateRoomMember(request, env, body.roomId);
 
   if (pathname === '/api/voice/session') {
     // Cloudflare's session endpoint expects no request body when the client has
@@ -366,7 +369,7 @@ async function voice(request: Request, env: Env, pathname: string): Promise<unkn
       || !validSfuId(body.publisherSessionId)
       || !validSfuId(body.trackName)
       || body.publisherUid === uid) throw new Error('Invalid subscription request');
-    const published = await voicePresence(env, body.roomId, token, body.publisherUid);
+    const published = await identity.voicePresence(env, body.roomId, token, body.publisherUid);
     if (!published
       || published.sessionId !== body.publisherSessionId
       || published.trackName !== body.trackName) throw new Error('Voice publisher is no longer available');

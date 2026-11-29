@@ -1,9 +1,10 @@
 # Syncbox migration checkpoint
 
-Status: data imported and verified on an isolated branch; identity recovery pilot
-published. The running app and original Worker still use Firebase. Full Neon
-room/realtime/voice behavior is not implemented. See [PILOT_REPORT.md](PILOT_REPORT.md)
-for the current checkpoint; the assessment below describes the initial inventory.
+Status: data imported/verified, Owner recovery confirmed, and selectable Neon room
+backend/realtime implemented. Production still uses Firebase. See
+[RUNTIME_REPORT.md](RUNTIME_REPORT.md) for current behavior and media setup;
+[PILOT_REPORT.md](PILOT_REPORT.md) records data/identity migration. The assessment
+below describes the initial inventory.
 
 ## Isolated target
 
