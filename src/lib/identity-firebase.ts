@@ -71,4 +71,3 @@ export async function getFirebaseAppCheckToken(forceRefresh = false): Promise<st
     throw new Error(message, { cause });
   }
 }
-
