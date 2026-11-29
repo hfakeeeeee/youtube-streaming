@@ -48,5 +48,5 @@ const stopped = await fetch(schedules, { method: 'PUT', headers: cfHeaders, body
 if (!stopped.ok || !(await stopped.json()).success) throw Error('Cleanup schedule suspension failed');
 const after = await fetch(schedules, { headers: cfHeaders });
 const checked = await after.json();
-if (!after.ok || !checked.success || checked.result.length) throw Error('Cleanup schedule verification failed');
-console.log(JSON.stringify({ legacyFirebaseCleanupPaused: true, previousSchedules: saved.result.length }));
+if (!after.ok || !checked.success || !Array.isArray(checked.result?.schedules) || checked.result.schedules.length) throw Error('Cleanup schedule verification failed');
+console.log(JSON.stringify({ legacyFirebaseCleanupPaused: true, previousSchedules: saved.result.schedules.length }));

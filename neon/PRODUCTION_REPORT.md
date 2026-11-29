@@ -10,7 +10,8 @@ added to the repository.
 ## Data and identity
 
 The populated branch is `br-mute-bar-bi4p5vpb` in project
-`weathered-sea-24652542`. Its existing endpoint and session storage key remain
+`weathered-sea-24652542`, renamed `production` and made the default branch.
+Its existing endpoint and session storage key remain
 unchanged, so the recovered Owner session on the same GitHub Pages origin
 continues to work on the official site. Keep the browser profile and storage.
 
@@ -41,9 +42,9 @@ passed. The artifact verifier rejects Firebase endpoints and PostgreSQL URLs.
 
 ## Source lock and rollback
 
-After the official release is verified, `scripts/freeze-firebase-source.mjs`
-backs up the actual remote Firebase rules, disables all client write grants,
-and suspends the legacy Admin cleanup cron. It does not modify source records.
+After the official release was verified, `scripts/freeze-firebase-source.mjs`
+backed up the actual remote Firebase rules, disabled all 24 client write grants,
+and suspended the legacy Admin cleanup cron. It did not modify source records.
 Read/validation rules and original Worker public handlers are retained. Backups
 are ignored by Git. Existing old Firebase tabs should reload the official site.
 
@@ -56,3 +57,16 @@ The existing preview uses the same Neon database, not a second copy.
 Teams bot data writes in the preserved legacy Worker are not migrated to Neon;
 the source snapshots contain no Teams bindings. Any future Teams integration
 needs an explicit Neon adapter before use.
+
+## Release result
+
+- Release commit: `e3cee825554062e37c822abe61a71299ccd4bbc3`.
+- [GitHub Pages deployment](https://github.com/hfakeeeeee/youtube-streaming/actions/runs/46288242629): successful.
+- [Independent CI including Firebase fallback build](https://github.com/hfakeeeeee/youtube-streaming/actions/runs/46288224524): successful.
+- Official HTML and assets return HTTP 200, use the correct repository base,
+  include the Neon endpoint, and have no trial badge.
+- The two-browser test with real metadata and two live voice connections also
+  passed against the official URL, with zero Firebase requests.
+- The recovered `DT9QBW` Owner session remains active; tests used temporary rooms.
+- Post-lock source export has the same SHA-256 listed above. Cloudflare reports
+  an empty legacy cleanup schedule. Firebase data was preserved exactly.
