@@ -13,6 +13,8 @@ const sql = neon(process.env.NEON_DATABASE_URL);
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const room = 'T' + [...randomBytes(5)].map((byte) => alphabet[byte % alphabet.length]).join('');
 const root = 'rooms/' + room;
+if ((await sql`SELECT path FROM syncbox_private.documents WHERE path=${root + '/meta'}`).length)
+  throw Error('Generated test room collided with an existing room');
 const sessions = [],
   sockets = [];
 async function call(path, session, body) {
@@ -192,6 +194,10 @@ try {
   for (const ws of sockets) ws.close();
   await new Promise((resolve) => setTimeout(resolve, 1000));
   const hashes = sessions.map((s) => createHash('sha256').update(s.token).digest('hex'));
+  const owned =
+    await sql`SELECT data->>'hostUid' AS uid,data->>'name' AS name FROM syncbox_private.documents WHERE path=${root + '/meta'}`;
+  if (owned.length && (owned[0].uid !== sessions[0]?.uid || owned[0].name !== 'Temporary API test'))
+    throw Error('Cleanup refuses a room not owned by the generated test identity');
   await sql.transaction([
     sql`DELETE FROM syncbox_private.documents WHERE path LIKE ${root + '/%'}`,
     sql`DELETE FROM syncbox_private.room_versions WHERE room_id=${room}`,

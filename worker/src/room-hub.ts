@@ -7,6 +7,8 @@ interface Attachment {
   expires: number;
   connected: number;
   paths: string[];
+  messageWindow?: number;
+  messageCount?: number;
 }
 export interface HubEnv extends RoomEnv {
   ROOMS: DurableObjectNamespace;
@@ -185,6 +187,13 @@ export class SyncboxRoom extends DurableObject<HubEnv> {
         return;
       }
       const a = ws.deserializeAttachment() as Attachment;
+      const window = Math.floor(Date.now() / 60000);
+      a.messageCount = a.messageWindow === window ? (a.messageCount || 0) + 1 : 1;
+      a.messageWindow = window;
+      if (a.messageCount > 60) {
+        ws.close(1008, 'Subscription rate limit');
+        return;
+      }
       if (a.expires <= Date.now()) {
         ws.close(4001, 'Session expired');
         return;
@@ -204,6 +213,13 @@ export class SyncboxRoom extends DurableObject<HubEnv> {
       const room = await this.ctx.storage.get<string>('room');
       try {
         pathSegments(path);
+        if (
+          path !== 'publicRooms' &&
+          !/^rooms\/[A-Z2-9]{6}\/(meta|playback|queue|members|voice|bans|messages|history|activity|diagnostics)$/.test(
+            path,
+          )
+        )
+          throw Error('Unsupported subscription');
         if (room === 'public' ? path !== 'publicRooms' : roomFromPath(path) !== room) throw Error();
       } catch {
         ws.close(1008, 'Invalid scope');

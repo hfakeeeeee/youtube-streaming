@@ -8,7 +8,9 @@ if (
 )
   throw Error('Unexpected test target');
 const sql = neon(process.env.NEON_DATABASE_URL);
-const base = 'http://localhost:5173';
+const base = process.env.NEON_TEST_BASE || 'http://localhost:5173';
+if (!['http://localhost:5173', 'https://hfakeeeeee.github.io/syncbox-neon-pilot/'].includes(base))
+  throw Error('Unexpected browser test origin');
 const browser = await chromium.launch({
   executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
   headless: true,
@@ -129,6 +131,14 @@ try {
   await new Promise((resolve) => setTimeout(resolve, 1500));
   if (room && /^[A-Z2-9]{6}$/.test(room)) {
     const root = 'rooms/' + room;
+    const owned =
+      await sql`SELECT data->>'hostUid' AS uid,data->>'name' AS name FROM syncbox_private.documents WHERE path=${root + '/meta'}`;
+    if (
+      owned.length &&
+      (!sessions.some((session) => session.uid === owned[0].uid) ||
+        owned[0].name !== 'Temporary browser migration test')
+    )
+      throw Error('Cleanup refuses a room not owned by the generated test identity');
     await sql.transaction([
       sql`DELETE FROM syncbox_private.documents WHERE path LIKE ${root + '/%'} OR path=ANY(${['publicRooms/' + room, 'roomExpirations/' + room]}::text[])`,
       sql`DELETE FROM syncbox_private.room_versions WHERE room_id=${room}`,

@@ -88,6 +88,11 @@ queue/chat smoke test mocks video metadata; it does not prove audio playback.
 - Headless Chrome with two isolated contexts verified UI create/join, Owner,
   queue/chat synchronization and session restoration after reload, with zero
   Firebase requests. Media metadata was mocked explicitly.
+- The same two-context browser test also passed against the published GitHub
+  Pages artifact, not only the local Vite server. Generated test cleanup checks
+  the room's temporary name and owning test identity before deleting fixtures.
+- GitHub Actions independently passed clean installs, unit tests, typecheck,
+  lint, rule regeneration, and both backend builds on the runtime commit.
 - All generated test rooms/sessions were cleaned. The original snapshot still
   reconstructs to SHA-256
   `078db3f4ebd9ffe39dcd4b9c47eee55c0730ce27c5c1ad5145ab7e7f332c1be1`.
