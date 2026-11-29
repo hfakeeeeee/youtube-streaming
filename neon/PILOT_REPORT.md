@@ -1,0 +1,90 @@
+# Syncbox Neon checkpoint — 2026-11-29
+
+## Result
+
+Full source snapshot copied to an isolated trial branch and verified. Production
+still uses Firebase. Room/chat/playback operations, realtime, presence and voice
+have not yet been ported; this is not a usable replacement app yet.
+
+| Resource | Target |
+| --- | --- |
+| Project | `weathered-sea-24652542` |
+| Trial branch | `br-mute-bar-bi4p5vpb` (`migration-pilot`) |
+| Untouched default branch | `br-quiet-night-bi3nv53l` (`main`) |
+| API | `https://syncbox-neon-pilot.huynguyenquoc-work.workers.dev` |
+| Identity recovery page | `https://hfakeeeeee.github.io/syncbox-neon-pilot/` |
+| Static hosting repo | `hfakeeeeee/syncbox-neon-pilot` |
+
+The hosting repo contains only the built recovery page and public SDK assets.
+No Firebase data, session tokens, database credentials, or migration snapshots
+were published. Production repository and Worker have not been redeployed.
+No plan upgrade or production environment changes were made.
+
+## Data verification
+
+- Source: Firebase RTDB `syncbox-f1d41`.
+- Snapshot: 15 rooms, 75 queue entries, 44 messages, 67 member records,
+  14 distinct owners, 14,701,416 bytes.
+- Imported rows: 57,008, including every diagnostic and nested source section.
+- Reconstructed source SHA-256:
+  `078db3f4ebd9ffe39dcd4b9c47eee55c0730ce27c5c1ad5145ab7e7f332c1be1`.
+- Dry-run executed real schema/import SQL and rolled back. Applied import then
+  matched the snapshot in a separate comparison connection.
+- This remains a rehearsal snapshot: Firebase stayed writable throughout.
+
+Credentials and exports remain in ignored `.env.migration.local` / `.migration/`.
+Importer pins the trial endpoint and database, uses direct verified TLS, refuses
+to overwrite existing data, and commits the full import atomically.
+Private tables have RLS enabled without public policies or browser grants.
+No Data API was enabled. The Worker accesses Neon server-side.
+
+```powershell
+node --env-file=.env.migration.local scripts/migrate-neon.mjs dry-run SNAPSHOT_FILE
+node --env-file=.env.migration.local scripts/migrate-neon.mjs import SNAPSHOT_FILE
+node --env-file=.env.migration.local scripts/migrate-neon.mjs compare SNAPSHOT_FILE
+npm run test:migration
+```
+
+Dry-run/import requires an empty trial target; compare can run after import.
+
+## Identity recovery
+
+The user requires original anonymous Owner identities to survive. Recovery page
+uses the same GitHub Pages origin, default Firebase app and public configuration
+as production, allowing the original browser profile's Auth IndexedDB session to
+be read without touching production hosting. No anonymous sign-in, sign-out,
+Firebase data writes or ownership rewrites occur.
+
+The user clicks the recovery button. `/api/identity/firebase` verifies RS256
+signature, audience, issuer, expiry, issued-at, auth-time and subject. An unverified
+UID or room code never establishes identity. Original UID references are retained.
+It issues a 256-bit random 30-day pilot session, stores only SHA-256 in Neon, and
+returns the imported rooms owned by that UID. The browser stores the session at
+`syncbox:neon:pilot-session`; no credentials go in URLs or logs.
+
+Read-only `/api/me` and `/api/public-rooms` require that session. `/api/health`
+is public. Mutation routes are not implemented yet. Browser origin checks and
+a database-backed 30-request/minute/IP limit protect the pilot endpoints.
+
+Actual Owner recovery still needs testing in the user's original browser profile.
+Do not clear browser data before migration is complete. Future production auth
+must define renewal/revocation and multi-device recovery. Standard JWT verification
+does not itself detect a Firebase account revoked after token issuance; this
+checkpoint relies on token expiry. Reference:
+https://firebase.google.com/docs/auth/admin/verify-id-tokens.
+
+## Validation and remaining work
+
+11 existing tests and 3 migration/security tests pass, along with ESLint,
+frontend build and Worker TypeScript checking. Signed-JWT regressions cover wrong
+project/issuer, expired/future claims and tampered signature. Live checks: health
+200; missing session and fake token 401; disallowed origin 403. Recovery HTML and
+all its JS assets return 200.
+
+Remaining: test actual Owner recovery, implement room APIs and realtime/presence,
+enforce roles/rate limits, wire the selectable frontend backend, migrate voice
+authorization, test two browsers and rollback, then publish a separate full trial.
+The pilot Worker does not have production YouTube or SFU secrets; configure these
+explicitly or design a server integration. Do not silently disable production
+App Check or read production secrets from logs. Re-export and compare source data
+before an explicitly authorized final cutover.

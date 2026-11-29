@@ -1,0 +1,8 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "syncbox-neon-pilot",
+  "main": "src/neon-pilot.ts",
+  "compatibility_date": "2026-07-01",
+  "vars": { "ALLOWED_ORIGINS": "http://localhost:5173,https://hfakeeeeee.github.io" },
+  "triggers": { "crons": ["0 4 * * *"] }
+}

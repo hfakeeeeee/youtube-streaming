@@ -12,5 +12,9 @@
     "@cloudflare/workers-types": "^4.20250726.0",
     "typescript": "^5.8.3",
     "wrangler": "^4.25.0"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
+    "jose": "^6.2.18"
   }
 }
