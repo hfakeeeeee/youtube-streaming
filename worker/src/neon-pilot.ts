@@ -1,7 +1,7 @@
 import { neon } from '@neondatabase/serverless';
-import { firebaseIdentity } from './firebase-identity';
+import { recoverFirebaseIdentity } from './recover-firebase';
 
-interface Env { NEON_DATABASE_URL: string; ALLOWED_ORIGINS: string }
+interface Env { NEON_DATABASE_URL: string; ALLOWED_ORIGINS: string; FIREBASE_WEB_API_KEY?: string }
 const project = 'weathered-sea-24652542';
 const branch = 'br-mute-bar-bi4p5vpb';
 const hash = async (text: string) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map(byte => byte.toString(16).padStart(2, '0')).join('');
@@ -37,7 +37,7 @@ export default {
         for (;;) { const part = await reader.read(); if (part.done) break; bytes += part.value.byteLength; if (bytes > 16384) { await reader.cancel(); return reply({ error: 'Request too large' }, 413); } text += decoder.decode(part.value, { stream: true }); }
         text += decoder.decode();
         let uid: string;
-        try { const body = JSON.parse(text); if (typeof body.idToken !== 'string') throw new Error(); uid = await firebaseIdentity(body.idToken); } catch { return reply({ error: 'Firebase session is invalid or expired. Open the original browser profile and try again.' }, 401); }
+        try { const body = JSON.parse(text); if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error(); uid = await recoverFirebaseIdentity(body, env.FIREBASE_WEB_API_KEY); } catch { return reply({ error: 'Không xác minh được phiên Firebase đã lưu. Giữ tab Owner đang mở và báo lại lỗi; không xóa dữ liệu trình duyệt.' }, 401); }
         const session = [...crypto.getRandomValues(new Uint8Array(32))].map(byte => byte.toString(16).padStart(2, '0')).join('');
         const digest = await hash(session);
         await sql`INSERT INTO syncbox_private.sessions(token_hash,uid,source,expires_at) VALUES(${digest},${uid},'firebase',now()+interval '30 days')`;

@@ -1,9 +1,9 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import { readCachedFirebaseSession } from './cached-session';
 
 const button = document.querySelector<HTMLButtonElement>('#recover')!;
 const status = document.querySelector<HTMLElement>('#status')!;
 const rooms = document.querySelector<HTMLElement>('#rooms')!;
+const diagnostics = document.querySelector<HTMLElement>('#diagnostics')!;
 const endpoint = 'https://syncbox-neon-pilot.huynguyenquoc-work.workers.dev';
 
 button.addEventListener('click', async () => {
@@ -11,16 +11,15 @@ button.addEventListener('click', async () => {
   rooms.replaceChildren();
   status.textContent = 'Đang xác minh phiên hiện tại…';
   try {
-    const app = initializeApp({ apiKey: import.meta.env.VITE_FIREBASE_API_KEY, authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN, projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID, appId: import.meta.env.VITE_FIREBASE_APP_ID });
-    const auth = getAuth(app);
-    await auth.authStateReady();
-    // Never sign in anonymously here: that could silently manufacture a new
-    // identity instead of recovering the existing room owner.
-    if (!auth.currentUser) throw new Error('Không tìm thấy phiên cũ. Hãy dùng đúng trình duyệt/hồ sơ đang giữ quyền Owner, trên domain GitHub Pages của Syncbox.');
-    const expectedUID = auth.currentUser.uid;
+    const apiKey = import.meta.env.VITE_FIREBASE_API_KEY;
+    if (!apiKey) throw new Error('Thiếu cấu hình Firebase của trang recovery.');
+    const scan = await readCachedFirebaseSession(apiKey);
+    diagnostics.textContent = `Recovery v2 · ${location.origin} · ${Object.entries(scan.stores).map(([name, state]) => `${name}: ${state}`).join(' · ')}`;
+    if (!scan.session) throw new Error('Chưa đọc được phiên đã lưu. Giữ tab phòng Owner đang mở, không đăng xuất hoặc xóa dữ liệu; gửi mình dòng chẩn đoán bên dưới để kiểm tra tiếp.');
+    const expectedUID = scan.session.uid;
     const response = await fetch(`${endpoint}/api/identity/firebase`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ idToken: await auth.currentUser.getIdToken(true) }),
+      body: JSON.stringify({ idToken: scan.session.idToken, refreshToken: scan.session.refreshToken, expectedUid: expectedUID }),
     });
     const result = await response.json() as { uid?: string; token?: string; ownedRooms?: Array<{ roomId: string; name: string }>; error?: string };
     if (!response.ok) throw new Error(result.error || 'Không xác minh được phiên.');

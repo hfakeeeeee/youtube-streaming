@@ -8,7 +8,7 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "test": "tsx --test src/lib/youtube.test.ts src/lib/app-check-request.test.ts",
-    "test:migration": "node --test scripts/syncbox-data.test.mjs && tsx --test worker/test/firebase-identity.test.ts",
+    "test:migration": "node --test scripts/syncbox-data.test.mjs && tsx --test worker/test/*.test.ts scripts/cached-session.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -28,6 +28,7 @@
     "eslint": "^9.17.0",
     "eslint-plugin-react-hooks": "^5.1.0",
     "eslint-plugin-react-refresh": "^0.4.16",
+    "fake-indexeddb": "^6.2.8",
     "globals": "^15.14.0",
     "pg": "^8.23.1",
     "tsx": "^4.20.3",

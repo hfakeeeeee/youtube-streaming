@@ -55,6 +55,22 @@ as production, allowing the original browser profile's Auth IndexedDB session to
 be read without touching production hosting. No anonymous sign-in, sign-out,
 Firebase data writes or ownership rewrites occur.
 
+Recovery v2 reads the persisted Firebase record directly from IndexedDB,
+localStorage or sessionStorage without constructing Auth or making browser-side
+Firebase requests. SDK initialization can reload/clear a user before returning
+`currentUser`; recovery must not use that as evidence that no stored session exists.
+The original browser-specific failure has not yet been confirmed resolved.
+Both deployed pages have the same API-key fingerprint and Firebase project;
+live App Check enforcement checks returned UNENFORCED for Auth and RTDB.
+Diagnostics expose only storage availability/found/empty state, never credentials.
+
+If a cached ID token is expired, the Worker can renew it using the stored refresh
+credential at the fixed Google Secure Token endpoint, then verify the returned
+token's signature/project and match the original UID. The refresh credential is
+never stored, logged, or returned by the Worker. It is sent over HTTPS only after
+the user clicks recovery. Existing Firebase browser storage is never rewritten.
+REST reference: https://firebase.google.com/docs/reference/rest/auth#section-refresh-token.
+
 The user clicks the recovery button. `/api/identity/firebase` verifies RS256
 signature, audience, issuer, expiry, issued-at, auth-time and subject. An unverified
 UID or room code never establishes identity. Original UID references are retained.
@@ -75,11 +91,14 @@ https://firebase.google.com/docs/auth/admin/verify-id-tokens.
 
 ## Validation and remaining work
 
-11 existing tests and 3 migration/security tests pass, along with ESLint,
+11 existing tests and 10 migration/security tests pass, along with ESLint,
 frontend build and Worker TypeScript checking. Signed-JWT regressions cover wrong
 project/issuer, expired/future claims and tampered signature. Live checks: health
 200; missing session and fake token 401; disallowed origin 403. Recovery HTML and
-all its JS assets return 200.
+all its JS assets return 200. Additional v2 tests cover cached storage fallback,
+unavailable/ambiguous persistence, preserving source records, expired-token refresh,
+rejection of mismatched identities and unverified refresh responses. Live v2 checks
+reject forged ID tokens and invalid refresh credentials with 401.
 
 Remaining: test actual Owner recovery, implement room APIs and realtime/presence,
 enforce roles/rate limits, wire the selectable frontend backend, migrate voice
