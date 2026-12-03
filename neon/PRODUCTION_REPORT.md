@@ -25,6 +25,13 @@ rooms only. The original provider/network error in the user's session was not
 captured; database fan-out is a plausible load contributor, not a proven trace
 of that particular failure.
 
+Release `a4f2ee506316bbf3ed71abe63a59ca02c6d8ff50` deployed successfully in
+[GitHub Actions](https://github.com/hfakeeeeee/youtube-streaming/actions/runs/47160977110).
+The published official site passed the same injected-error/reconnect test with
+two browsers, real metadata, queue/chat, Owner reload, and two live voice
+connections. Generated test rooms/sessions were cleaned; existing user rooms
+and Owner sessions were not edited.
+
 Official site: https://hfakeeeeee.github.io/youtube-streaming/
 
 The owner authorized deployment to the existing site and retention of current
