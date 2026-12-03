@@ -165,8 +165,18 @@ try {
     changes: { [root + '/playback/status']: 'playing' },
   });
   assert.equal(denied.status, 403);
+  b.ws.send(JSON.stringify({type:'subscribe',path:root+'/bans'}));
+  await write(owner,{[root+'/playback/position']:1});
+  await b.wait('playback',value=>value.position===1);
+  assert.equal(b.ws.readyState,WebSocket.OPEN,'A denied privileged subscription must not kick a valid listener');
   b.ws.close(1000, 'Test leaving');
   await a.wait('members', (value) => value[listener.uid]?.online === false);
+  const rejoined=await stream(listener);
+  await rejoined.wait('members',value=>value[listener.uid]?.online===true);
+  const closedForBan=new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(Error('Banned stream did not close')),15000);
+    rejoined.ws.addEventListener('close',event=>{clearTimeout(timer);resolve(event.code);},{once:true});
+  });
   await write(owner, {
     [root + '/bans/' + listener.uid]: {
       uid: listener.uid,
@@ -178,6 +188,7 @@ try {
   });
   const banned = await call('/api/data?path=' + encodeURIComponent(root + '/messages'), listener);
   assert.equal(banned.status, 403);
+  assert.equal(await closedForBan,4003);
   console.log(
     JSON.stringify({
       liveAPI: true,
@@ -187,6 +198,8 @@ try {
       roles: true,
       disconnect: true,
       bans: true,
+      deniedOptionalSubscriptionSurvived:true,
+      actualBanClosesStream:true,
       testRoom: room,
     }),
   );

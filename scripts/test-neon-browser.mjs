@@ -18,6 +18,7 @@ if (
 )
   throw Error('Unexpected browser test origin');
 const media = process.env.NEON_TEST_MEDIA === '1';
+const injectReadFailure = process.env.NEON_TEST_READ_FAILURE === '1';
 const browser = await chromium.launch({
   executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
   headless: true,
@@ -46,6 +47,13 @@ try {
     });
   contexts.push(owner, guest);
   for (const context of contexts) {
+    if (injectReadFailure) await context.addInitScript(() => {
+      const NativeSocket = window.WebSocket;
+      window.__syncboxTestSockets = [];
+      window.WebSocket = class extends NativeSocket {
+        constructor(...args) { super(...args); window.__syncboxTestSockets.push(this); }
+      };
+    });
     context.on('request', (request) => {
       if (
         /firebasedatabase\.app|firebaseio\.com|identitytoolkit\.googleapis\.com|securetoken\.googleapis\.com|firebaseappcheck\.googleapis\.com/.test(
@@ -79,6 +87,19 @@ try {
   room = a.url().split('/').at(-1);
   await a.getByRole('button', { name: 'Mở thành viên và trò chuyện thoại' }).click();
   await expect(a.getByRole('heading', { name: /^OWNER/ })).toBeVisible({ timeout: 30000 });
+  if (injectReadFailure) {
+    await a.evaluate((id) => {
+      const socket = window.__syncboxTestSockets.find(s => s.url.endsWith('/api/stream/' + id) && s.readyState === 1);
+      if (!socket) throw Error('Missing active test socket');
+      socket.dispatchEvent(new MessageEvent('message', {data:JSON.stringify({type:'error',path:'rooms/'+id+'/members',code:'temporary',message:'Injected temporary database timeout'})}));
+    }, room);
+    await expect(a.getByText('Không thể mở phòng', {exact:true})).toHaveCount(0);
+    await a.evaluate(id => {
+      window.__syncboxTestSockets.find(s => s.url.endsWith('/api/stream/'+id) && s.readyState===1).close(4000,'Simulated temporary transport failure');
+    }, room);
+    await expect.poll(() => a.evaluate(id => window.__syncboxTestSockets.filter(s => s.url.endsWith('/api/stream/'+id)).length,room), {timeout:20000}).toBeGreaterThan(1);
+    await expect(a.getByRole('heading', {name:/^OWNER/})).toBeVisible();
+  }
   await b.goto(base, { waitUntil: 'domcontentloaded' });
   await b.getByRole('button', { name: 'Tham gia', exact: true }).click();
   await b.locator('#entry-name').fill('Browser Guest');
@@ -148,6 +169,7 @@ try {
       chat: true,
       firebaseRequests: 0,
       mediaMetadataMocked: !media,
+      ...(injectReadFailure ? {temporaryReadErrorSurvived:true,transportReconnectSurvived:true}:{}),
       ...(media ? { liveVoiceParticipants: 2 } : {}),
       room,
     }),

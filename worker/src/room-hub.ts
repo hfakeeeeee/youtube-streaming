@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { database, mutateRoom, readPath, roomFromPath, type RoomEnv } from './room-store';
+import { database, mutateRoom, readPath, roomFromPath, roomReader, type RoomEnv } from './room-store';
 import { pathSegments } from './room-policy';
 
 interface Attachment {
@@ -59,7 +59,8 @@ export class SyncboxRoom extends DurableObject<HubEnv> {
       ),
     );
   }
-  private async snapshot(ws: WebSocket, path: string) {
+  private async snapshot(ws: WebSocket, path: string, reader?: Awaited<ReturnType<typeof roomReader>>) {
+    if (ws.readyState !== 1) return;
     const a = ws.deserializeAttachment() as Attachment;
     if (a.expires <= Date.now()) {
       ws.close(4001, 'Session expired');
@@ -69,25 +70,43 @@ export class SyncboxRoom extends DurableObject<HubEnv> {
       this.send(ws, {
         type: 'value',
         path,
-        value: this.visible(path, await readPath(this.env, a.uid, path)),
+        value: this.visible(path, await (reader ? reader.read(a.uid, path) : readPath(this.env, a.uid, path))),
       });
     } catch (error) {
-      this.send(ws, {
-        type: 'error',
-        path,
-        message: error instanceof Error ? error.message : 'Room read failed',
-      });
       if (error instanceof Error && error.message === 'Permission denied') {
         try {
-          ws.close(4003, 'Room access removed');
+          const authorized = reader || await roomReader(this.env, roomFromPath(path));
+          if (!authorized.canStay(a.uid)) {
+            this.send(ws, {type:'error',path,code:'permission_denied',message:'Permission denied'});
+            ws.close(4003, 'Room access removed');
+          } else {
+            // Losing an optional privileged subscription is not a room kick.
+            a.paths = a.paths.filter(p => p !== path);
+            ws.serializeAttachment(a);
+          }
         } catch {
-          /* Closed. */
+          this.retryRead(ws, path);
         }
+      } else {
+        this.retryRead(ws, path);
       }
     }
   }
+  private retryRead(ws: WebSocket, path: string) {
+    console.warn('room_read_retry', {section:path.split('/')[2] || 'public'});
+    try { ws.close(1013, 'Temporary room read failure'); } catch { /* Closed. */ }
+  }
   private async publish(paths: string[]) {
+    const room = await this.ctx.storage.get<string>('room');
+    let reader: Awaited<ReturnType<typeof roomReader>> | undefined;
+    try {
+      if (room && room !== 'public') reader = await roomReader(this.env, room);
+    } catch {
+      for (const ws of this.ctx.getWebSockets()) this.retryRead(ws, paths[0] || 'publicRooms');
+      return;
+    }
     for (const ws of this.ctx.getWebSockets()) {
+      if (ws.readyState !== 1) continue;
       const a = ws.deserializeAttachment() as Attachment;
       for (const path of a.paths) {
         // Every room mutation may affect membership/ban authorization, so each
@@ -99,7 +118,7 @@ export class SyncboxRoom extends DurableObject<HubEnv> {
           permissionChanged ||
           paths.some((p) => p === path || p.startsWith(path + '/') || path.startsWith(p + '/'))
         )
-          await this.snapshot(ws, path);
+          await this.snapshot(ws, path, reader);
       }
     }
   }

@@ -1,5 +1,30 @@
 # Syncbox production cutover
 
+## Realtime access-error fix, 2026-12-04
+
+The previous browser UI mapped every subscription error to "removed from room",
+including transient database/network errors. A controlled injected read failure
+reproduced the reported screen on the published release. The corrected UI keeps
+the room mounted during temporary failures; the server reconnects affected
+streams with retryable close code 1013. Explicit access revocation and expired
+sessions remain terminal. Losing a restricted optional subscription (such as a
+listener attempting to read the bans list) no longer closes an authorized room
+connection.
+
+Membership changes previously reloaded base authorization documents for every
+subscription on every socket. A broadcast now shares one consistent room read
+and caches each requested log section across its listeners. There is no durable
+authorization cache: each broadcast loads fresh room permissions.
+
+Verification: injected transient errors and transport reconnect preserve Owner,
+queue and chat in two browsers; actual SQL checks confirm consistent broadcast
+reads and membership enforcement. Live API checks confirm denied optional
+subscriptions keep the listener connected, while an actual ban closes the
+socket with 4003 and subsequent reads fail with 403. Fixtures use generated
+rooms only. The original provider/network error in the user's session was not
+captured; database fan-out is a plausible load contributor, not a proven trace
+of that particular failure.
+
 Official site: https://hfakeeeeee.github.io/youtube-streaming/
 
 The owner authorized deployment to the existing site and retention of current

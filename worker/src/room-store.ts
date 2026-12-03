@@ -75,6 +75,29 @@ export async function readPath(env: RoomEnv, uid: string, path: string) {
   }
   return at(loaded.root, keys);
 }
+// A broadcast uses one consistent authorization snapshot and reads each log
+// section once, independent of the number of connected listeners.
+export async function roomReader(env: RoomEnv, room: string) {
+  const loaded = await loadBase(env, room);
+  const sql = database(env);
+  const cached = new Map<string, Promise<any>>();
+  return {
+    canStay: (uid: string) => canRead(uid, loaded.root, `rooms/${room}/members`),
+    async read(uid: string, path: string) {
+      if (roomFromPath(path) !== room) throw Error('Invalid room scope');
+      if (!canRead(uid, loaded.root, path)) throw Error('Permission denied');
+      const keys = pathSegments(path);
+      if (!logs.has(keys[2])) return at(loaded.root, keys);
+      if (!cached.has(path)) cached.set(path, (async () => {
+        const rows = keys.length > 3
+          ? await sql`SELECT path,data FROM syncbox_private.documents WHERE path=${keys.slice(0,4).join('/')}`
+          : await sql`SELECT path,data FROM syncbox_private.documents WHERE split_part(path,'/',1)='rooms' AND split_part(path,'/',3) IN ('messages','history','activity','diagnostics') AND split_part(path,'/',2)=${room} AND split_part(path,'/',3)=${keys[2]} ORDER BY event_time DESC,path DESC LIMIT 100`;
+        return at(assemble(rows as Array<{path:string;data:any}>), keys);
+      })());
+      return cached.get(path)!;
+    },
+  };
+}
 export async function mutateRoom(env: RoomEnv, uid: string, changes: Tree, createOnly = false) {
   const paths = Object.keys(changes);
   if (!paths.length) throw Error('Empty update');

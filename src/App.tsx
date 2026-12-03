@@ -1,4 +1,5 @@
 import { FormEvent, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { roomFailure } from './lib/room-errors';
 import {
   AudioWaveform,
   ArrowDown,
@@ -991,7 +992,13 @@ function RoomPage({ roomId }: { roomId: string }) {
         joinedUid = user.uid;
         const joined = await joinRoom(roomId, displayName);
         saveRecentRoom(joined.roomId, joined.roomName, joined.role);
-        const handleAccessError = () => { if (active) setError('Bạn đã bị đưa khỏi phòng hoặc không còn quyền truy cập.'); };
+        const handleAccessError = (cause: Error) => {
+          if (!active) return;
+          const kind = roomFailure(cause);
+          if (kind === 'access') setError('Bạn đã bị đưa khỏi phòng hoặc không còn quyền truy cập.');
+          else if (kind === 'session') setError(cause.message);
+          else setConnected(false);
+        };
         unsubscribes.push(
           subscribeConnection(setConnected),
           subscribeServerOffset(setServerOffset),

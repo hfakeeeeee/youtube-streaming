@@ -59,7 +59,7 @@ function notifyConnection() {
 function deliver(stream: Stream, path: string, message: any) {
   const callbacks = stream.watchers.get(path);
   for (const watcher of callbacks || []) {
-    if (message.type === 'error') watcher.error?.(Error(message.message || 'Permission denied'));
+    if (message.type === 'error') watcher.error?.(Object.assign(Error(message.message || 'Room read failed'), {code:message.code}));
     else watcher.next(new DataSnapshot(message.value, path.split('/').at(-1) || null));
   }
 }
@@ -111,13 +111,14 @@ async function connect(stream: Stream) {
         for (const [path] of stream.watchers)
           deliver(stream, path, {
             type: 'error',
+            code: 'session_expired',
             message: 'Phiên Neon hết hạn. Hãy khôi phục Owner.',
           });
         return;
       }
       if (event.code === 4003) {
         for (const [path] of stream.watchers)
-          deliver(stream, path, { type: 'error', message: 'Bạn không còn quyền truy cập phòng.' });
+          deliver(stream, path, { type: 'error', code:'permission_denied', message: 'Bạn không còn quyền truy cập phòng.' });
         return;
       }
       const delay = Math.min(15000, 500 * 2 ** Math.min(stream.retry++, 5)) + Math.random() * 300;

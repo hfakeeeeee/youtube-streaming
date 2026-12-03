@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { mutateRoom, readPath, database } from '../worker/src/room-store';
+import { mutateRoom, readPath, database, roomReader } from '../worker/src/room-store';
 const env = { NEON_DATABASE_URL: process.env.NEON_DATABASE_URL! };
 const sql = database(env);
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -49,6 +49,15 @@ try {
       joinedAt: now,
     },
   });
+  const reader = await roomReader(env, room);
+  assert.equal(reader.canStay(owner), true);
+  assert.equal(reader.canStay(guest), true);
+  await assert.rejects(() => reader.read(guest, root + '/bans'), /Permission denied/);
+  assert.equal(reader.canStay(guest), true, 'Restricted bans list must not evict a valid listener');
+  await mutateRoom(env, guest, {[root + '/members/' + guest + '/name']: 'Guest renamed'});
+  assert.equal((await reader.read(owner, root + '/members'))[guest].name, 'Guest', 'Broadcast keeps one consistent membership snapshot');
+  const nextReader = await roomReader(env, room);
+  assert.equal((await nextReader.read(owner, root + '/members'))[guest].name, 'Guest renamed');
   await assert.rejects(
     () => mutateRoom(env, guest, { [root + '/playback/status']: 'playing' }),
     /Permission/,
