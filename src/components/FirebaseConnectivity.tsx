@@ -21,7 +21,7 @@ export default function FirebaseConnectivity(){
   useEffect(()=>()=>{active.current?.abort();},[]);
   useEffect(()=>{
     if(!automatic)return;
-    const timer=window.setInterval(()=>{if(document.visibilityState==='visible')void run();},5*60*1000);
+    const timer=window.setInterval(()=>void run(),5*60*1000);
     return ()=>window.clearInterval(timer);
   },[automatic,run]);
   async function copy(){
@@ -38,7 +38,7 @@ export default function FirebaseConnectivity(){
     <div className="fc-actions">
       <button className="primary-button" disabled={running} onClick={()=>void run()}>{running?'Đang kiểm tra…':'Kiểm tra ngay'}</button>
       <button className="secondary-button" disabled={!results.length||running} onClick={()=>void copy()}>Sao chép kết quả</button>
-      <label><input type="checkbox" checked={automatic} onChange={e=>setAutomatic(e.target.checked)}/> Tự kiểm tra mỗi 5 phút khi trang đang hiển thị</label>
+      <label><input type="checkbox" checked={automatic} onChange={e=>setAutomatic(e.target.checked)}/> Tự kiểm tra mỗi khoảng 5 phút khi trang đang mở</label>
     </div>
     <p role="status" aria-live="polite">{copyState|| (running?'Đang chờ phản hồi, tối đa 8 giây mỗi endpoint.':results.length?`Kiểm tra gần nhất: ${new Date(results[0].checkedAt).toLocaleString('vi-VN')}`:'Chưa kiểm tra. Mở trang này chưa gọi Firebase.')}</p>
     <div className="fc-list">{connectivityTargets.map(target=>{
@@ -48,7 +48,7 @@ export default function FirebaseConnectivity(){
         <div className={'fc-result '+(result?.state||'idle')}><strong>{running?'Đang kiểm tra…':result?labels[result.state]:'Chưa kiểm tra'}</strong>{result&&!running&&<span>{result.http!==null?`HTTP ${result.http} · `:''}{result.milliseconds} ms</span>}</div>
       </article>;
     })}</div>
-    <p className="fc-muted">Không tạo tài khoản, không gửi token, không ghi dữ liệu và không chuyển backend của app. Rời trang sẽ dừng kiểm tra tự động. Để nghe nhạc trong lúc theo dõi, mở trang chẩn đoán ở tab riêng.</p>
+    <p className="fc-muted">Không tạo tài khoản, không gửi token, không ghi dữ liệu và không chuyển backend của app. Rời trang sẽ dừng kiểm tra tự động. Để nghe nhạc trong lúc theo dõi, mở trang chẩn đoán ở tab riêng. Trình duyệt có thể trì hoãn lịch kiểm tra khi tab chạy nền hoặc máy ngủ.</p>
     {!!history.length&&<details><summary>Lịch sử trong lần mở trang này</summary><ul>{history.map((entry,index)=><li key={index}>{entry}</li>)}</ul></details>}
   </main>;
 }

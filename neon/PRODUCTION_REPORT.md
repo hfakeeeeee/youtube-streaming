@@ -5,8 +5,9 @@
 Hidden route: `#/diagnostics/firebase`. Open in a separate tab while listening.
 The route is lazy-loaded; the normal Neon application does not issue Firebase
 requests. Opening diagnostics itself makes no probe requests until the user
-clicks Check. Optional five-minute checks run only while this page is visible;
-leaving aborts active probes and removes its interval.
+clicks Check. Optional five-minute checks run while this page remains open;
+leaving aborts active probes and removes its interval. Browser background
+throttling or computer sleep can delay the schedule.
 
 Five direct browser GETs test the Firestore control read, original RTDB endpoint,
 Auth/securetoken public API discovery, and App Check public JWKS. They omit
