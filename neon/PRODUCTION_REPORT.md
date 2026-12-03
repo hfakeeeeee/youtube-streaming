@@ -27,6 +27,12 @@ Unit tests distinguish access responses, timeout, network/CORS, and cancellation
 Browser tests verify manual opt-in, five credential-free GETs, report copying,
 and preservation of saved session storage.
 
+Published release `b543d1b82b3715e58d3c57706bb501415dac29d3` passed
+[deployment](https://github.com/hfakeeeeee/youtube-streaming/actions/runs/47164035340).
+Official-site browser checks confirm manual opt-in, copied report classification,
+automatic recheck using an advanced browser clock, stopping on navigation,
+and preservation of the saved session. Normal playback still uses Neon.
+
 ## Realtime access-error fix, 2026-12-04
 
 The previous browser UI mapped every subscription error to "removed from room",

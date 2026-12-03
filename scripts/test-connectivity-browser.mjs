@@ -28,10 +28,16 @@ try{
   await expect(page.getByRole('status')).toContainText('Đã sao chép');
   const report=JSON.parse(await page.evaluate(()=>navigator.clipboard.readText()));
   if(report.results.length!==5||!report.results.some(x=>x.http===401&&x.state==='restricted'))throw Error('Report classification mismatch');
+  await page.clock.install();
   await page.getByRole('checkbox').check();
+  await page.clock.fastForward(300001);
+  await expect.poll(()=>calls.length).toBe(10);
+  await expect(page.getByRole('button',{name:'Kiểm tra ngay',exact:true})).toBeEnabled();
   await page.getByRole('link',{name:'Về Syncbox'}).click();
   await expect(page.getByRole('heading',{name:'Kiểm tra kết nối Firebase'})).toHaveCount(0);
+  await page.clock.fastForward(300001);
+  if(calls.length!==10)throw Error('Automatic probes continued after leaving diagnostics');
   if(await page.evaluate(()=>localStorage.getItem('syncbox:diagnostics-test-marker'))!=='unchanged')throw Error('Browser state changed');
   if(await page.evaluate(()=>localStorage.getItem('syncbox:neon:pilot-session'))!==savedSession)throw Error('Stored Owner session was changed');
-  console.log(JSON.stringify({hiddenPage:true,manualOptIn:true,readOnlyRequests:5,permissionVsNetworkSeparated:true,copyReport:true,existingBrowserStatePreserved:true}));
+  console.log(JSON.stringify({hiddenPage:true,manualOptIn:true,readOnlyRequests:10,permissionVsNetworkSeparated:true,copyReport:true,automaticRecheck:true,stopsOnLeave:true,existingBrowserStatePreserved:true}));
 }finally{await browser.close();}
