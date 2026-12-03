@@ -1,5 +1,31 @@
 # Syncbox production cutover
 
+## Manual Firebase connectivity diagnostics, 2026-12-04
+
+Hidden route: `#/diagnostics/firebase`. Open in a separate tab while listening.
+The route is lazy-loaded; the normal Neon application does not issue Firebase
+requests. Opening diagnostics itself makes no probe requests until the user
+clicks Check. Optional five-minute checks run only while this page is visible;
+leaving aborts active probes and removes its interval.
+
+Five direct browser GETs test the Firestore control read, original RTDB endpoint,
+Auth/securetoken public API discovery, and App Check public JWKS. They omit
+credentials, bypass cache, time out after eight seconds, discard response bodies,
+and do not initialize Firebase SDKs, create users, issue tokens, write data,
+change stored Owner sessions, or switch backends. Reports contain only
+hostname/status/timing and may be copied for troubleshooting.
+
+HTTP 401/403 means a response was received, not that authentication works.
+Discovery/JWKS availability does not prove sign-in, token refresh, attestation,
+reCAPTCHA, or RTDB WebSocket functionality. Fetch failure is labeled network or
+CORS, not attributed to IT automatically. The artifact verifier allows Firebase
+URLs only in the isolated lazy diagnostic chunk for Neon builds and continues
+rejecting PostgreSQL URLs across every chunk.
+
+Unit tests distinguish access responses, timeout, network/CORS, and cancellation.
+Browser tests verify manual opt-in, five credential-free GETs, report copying,
+and preservation of saved session storage.
+
 ## Realtime access-error fix, 2026-12-04
 
 The previous browser UI mapped every subscription error to "removed from room",

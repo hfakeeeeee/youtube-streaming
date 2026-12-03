@@ -1,4 +1,4 @@
-import { FormEvent, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, Fragment, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { roomFailure } from './lib/room-errors';
 import {
   AudioWaveform,
@@ -158,6 +158,7 @@ function saveRecentRoom(roomId: string, name: string, role: Role): RecentRoom[] 
 }
 
 function routeFromHash() {
+  if(window.location.hash==='#/diagnostics/firebase')return {page:'firebase-diagnostics' as const};
   const match = window.location.hash.match(/^#\/room\/([A-Z0-9]+)/i);
   return match ? { page: 'room' as const, roomId: match[1].toUpperCase() } : { page: 'home' as const };
 }
@@ -202,8 +203,10 @@ function CreatorLinks({ compact = false }: { compact?: boolean }) {
   );
 }
 
+const FirebaseConnectivity=lazy(()=>import('./components/FirebaseConnectivity'));
 export default function App() {
   const route = useHashRoute();
+  if(route.page==='firebase-diagnostics')return <Suspense fallback={<p role="status">Đang mở chẩn đoán…</p>}><FirebaseConnectivity/></Suspense>;
   return route.page === 'room' ? <RoomPage roomId={route.roomId} /> : <HomePage />;
 }
 
