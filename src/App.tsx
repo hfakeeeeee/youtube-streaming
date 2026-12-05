@@ -214,7 +214,7 @@ export default function App() {
   const route = useHashRoute();
   if(route.page==='youtube-diagnostics')return <Suspense fallback={<p role="status">Đang mở chẩn đoán…</p>}><YouTubeDiagnostics/></Suspense>;
   if(route.page==='firebase-diagnostics')return <Suspense fallback={<p role="status">Đang mở chẩn đoán…</p>}><FirebaseConnectivity/></Suspense>;
-  return route.page === 'room' ? <RoomPage roomId={route.roomId} /> : <HomePage />;
+  return route.page === 'room' ? <RoomPage key={route.roomId} roomId={route.roomId} /> : <HomePage />;
 }
 
 function HomePage() {
@@ -986,6 +986,16 @@ function RoomPage({ roomId }: { roomId: string }) {
     let active = true;
     let joinedUid = '';
     const unsubscribes: Array<() => void> = [];
+    // Registering a subscription does not mean its first snapshot has arrived.
+    const pendingInitial = new Set(['meta', 'playback', 'queue', 'members']);
+    function initialSnapshot<T>(section: string, apply: (value: T) => void) {
+      return (value: T) => {
+        if (!active) return;
+        apply(value);
+        pendingInitial.delete(section);
+        if (!pendingInitial.size) setLoading(false);
+      };
+    }
     chatMessagesInitialized.current = false;
     ownPrivileges.current = null;
     ownForcedMute.current = null;
@@ -1005,22 +1015,24 @@ function RoomPage({ roomId }: { roomId: string }) {
         setUid(user.uid);
         joinedUid = user.uid;
         const joined = await joinRoom(roomId, displayName);
+        if (!active) return;
         saveRecentRoom(joined.roomId, joined.roomName, joined.role);
         const handleAccessError = (cause: Error) => {
           if (!active) return;
           const kind = roomFailure(cause);
-          if (kind === 'access') setError('Bạn đã bị đưa khỏi phòng hoặc không còn quyền truy cập.');
-          else if (kind === 'session') setError(cause.message);
-          else setConnected(false);
+          if (kind === 'access' || kind === 'session') {
+            setError(kind === 'access' ? 'Bạn đã bị đưa khỏi phòng hoặc không còn quyền truy cập.' : cause.message);
+            setLoading(false);
+          } else setConnected(false);
         };
         unsubscribes.push(
           subscribeConnection(setConnected),
           subscribeServerOffset(setServerOffset),
-          subscribeRoom<RoomMeta | null>(roomId, 'meta', setMeta, handleAccessError),
-          subscribeRoom<PlaybackState | null>(roomId, 'playback', (value) => setPlayback(value ?? EMPTY_PLAYBACK), handleAccessError),
-          subscribeRoom<Record<string, Omit<QueueItem, 'queueId'>> | null>(roomId, 'queue', (value) => setQueue(normalizeQueue(value)), handleAccessError),
+          subscribeRoom<RoomMeta | null>(roomId, 'meta', initialSnapshot('meta', setMeta), handleAccessError),
+          subscribeRoom<PlaybackState | null>(roomId, 'playback', initialSnapshot<PlaybackState | null>('playback', (value) => setPlayback(value ?? EMPTY_PLAYBACK)), handleAccessError),
+          subscribeRoom<Record<string, Omit<QueueItem, 'queueId'>> | null>(roomId, 'queue', initialSnapshot<Record<string, Omit<QueueItem, 'queueId'>> | null>('queue', (value) => setQueue(normalizeQueue(value))), handleAccessError),
           subscribeRoom<Record<string, Omit<QueueHistoryItem, 'historyId'>> | null>(roomId, 'history', (value) => setQueueHistory(normalizeHistory(value)), handleAccessError),
-          subscribeRoom<Record<string, Member> | null>(roomId, 'members', (value) => setMembers(normalizeMembers(value)), handleAccessError),
+          subscribeRoom<Record<string, Member> | null>(roomId, 'members', initialSnapshot<Record<string, Member> | null>('members', (value) => setMembers(normalizeMembers(value))), handleAccessError),
           subscribeRoom<Record<string, VoicePresence> | null>(roomId, 'voice', (value) => {
             const nextPresences = value ? Object.values(value) : [];
             const nextUids = new Set(nextPresences.map((presence) => presence.uid));
@@ -1050,9 +1062,9 @@ function RoomPage({ roomId }: { roomId: string }) {
           }, () => setDiagnostics([])),
         );
       } catch (cause) {
+        if (!active) return;
         setError(cause instanceof Error ? cause.message : 'Không thể kết nối đến phòng.');
-      } finally {
-        if (active) setLoading(false);
+        setLoading(false);
       }
     }
     void connect();

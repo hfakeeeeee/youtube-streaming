@@ -6,7 +6,7 @@ const videoId = 'M7lc1UVf-VE', roomId = 'TESTAB';
 async function fixture(browser, options = {}) {
   const context = await browser.newContext({ serviceWorkers: 'block' });
   const page = await context.newPage();
-  const writes = [], sockets = new Set();
+  const writes = [], sockets = new Set(), pendingInitial = new Map();
   const now = Date.now();
   const uid = options.uid || 'owner';
   const data = {
@@ -76,6 +76,7 @@ async function fixture(browser, options = {}) {
     if (url.pathname === '/api/data' && route.request().method() === 'GET') {
       let value = data;
       for (const key of (url.searchParams.get('path') || '').split('/').slice(2)) value = value?.[key];
+      if (options.missingRoom && url.searchParams.get('path') === `rooms/${roomId}/meta`) value = null;
       return route.fulfill({ json: { value: value ?? null } });
     }
     if (url.pathname === '/api/data') {
@@ -90,7 +91,14 @@ async function fixture(browser, options = {}) {
     socket.onMessage(message => {
       if (message === 'ping') return socket.send('pong');
       const request = JSON.parse(message);
-      if (request.type === 'subscribe') socket.send(JSON.stringify({ type: 'value', path: request.path, value: data[request.path.split('/')[2]] ?? null }));
+      if (request.type === 'subscribe') {
+        const section = request.path.split('/')[2];
+        if (options.holdInitialSections?.includes(section)) {
+          pendingInitial.set(section, () => socket.send(JSON.stringify({ type: 'value', path: request.path, value: data[section] ?? null })));
+        } else if (options.subscriptionDenied && section === 'meta') {
+          socket.send(JSON.stringify({ type: 'error', path: request.path, code: 'permission_denied', message: 'Access denied' }));
+        } else socket.send(JSON.stringify({ type: 'value', path: request.path, value: data[section] ?? null }));
+      }
     });
   });
   const publish = (section, value) => {
@@ -103,8 +111,44 @@ async function fixture(browser, options = {}) {
     if (!options.noApi) await page.waitForFunction(() => window.fixture.instances.length > 0);
     await page.clock.runFor(100);
   };
-  return { context, page, writes, data, publish, open };
+  return { context, page, writes, data, publish, open, pendingInitial };
 }
+
+test('room stays loading until essential snapshots arrive, without a false missing-room screen', async ({ browser }) => {
+  const f = await fixture(browser, { holdInitialSections: ['meta', 'playback', 'queue', 'members'] });
+  try {
+    await f.page.goto('/#/room/' + roomId);
+    await expect.poll(() => f.pendingInitial.size).toBe(4);
+    await f.page.clock.runFor(1500);
+    await expect(f.page.getByText(`Đang vào phòng ${roomId}…`)).toBeVisible();
+    await expect(f.page.getByText('Không thể mở phòng')).toHaveCount(0);
+    for (const section of ['meta', 'playback', 'queue']) f.pendingInitial.get(section)();
+    await f.page.clock.runFor(1500);
+    await expect(f.page.getByText(`Đang vào phòng ${roomId}…`)).toBeVisible();
+    await expect(f.page.locator('.room-page')).toHaveCount(0);
+    f.pendingInitial.get('members')();
+    await expect(f.page.locator('.room-page')).toBeVisible();
+    await expect(f.page.getByText('Không thể mở phòng')).toHaveCount(0);
+  } finally { await f.context.close(); }
+});
+
+test('a confirmed missing room exits loading with its real error', async ({ browser }) => {
+  const f = await fixture(browser, { missingRoom: true });
+  try {
+    await f.page.goto('/#/room/' + roomId);
+    await expect(f.page.getByText('Không tìm thấy phòng này.')).toBeVisible();
+    await expect(f.page.getByText(`Đang vào phòng ${roomId}…`)).toHaveCount(0);
+  } finally { await f.context.close(); }
+});
+
+test('subscription access rejection exits loading with an access error', async ({ browser }) => {
+  const f = await fixture(browser, { subscriptionDenied: true, holdInitialSections: ['members'] });
+  try {
+    await f.page.goto('/#/room/' + roomId);
+    await expect(f.page.getByText('Bạn đã bị đưa khỏi phòng hoặc không còn quyền truy cập.')).toBeVisible();
+    await expect(f.page.getByText(`Đang vào phòng ${roomId}…`)).toHaveCount(0);
+  } finally { await f.context.close(); }
+});
 
 test('buffering with progress preserves player, host and buffer; playing catches up after grace', async ({ browser }) => {
   const f = await fixture(browser);
