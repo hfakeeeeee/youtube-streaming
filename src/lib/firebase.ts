@@ -14,6 +14,7 @@ import {
 } from 'firebase/database';
 import type { ActivityLogItem, ActivityType, BanRecord, ChatMessage, LoopMode, Member, PlaybackDiagnostic, PlaybackState, PublicRoom, QueueHistoryItem, QueueItem, QueuePlaybackIssue, Role, RoomMeta, VideoItem, VoicePresence } from '../types';
 import { canStartQueuedPlayback } from './playback-start';
+import { videoMetadata } from './live-playback';
 
 export {database,ensureUser,firebaseConfigured,getFirebaseAppCheckToken,getFirebaseIdToken} from './identity';
 import {database,ensureUser} from './identity';
@@ -182,13 +183,7 @@ export async function addVideos(roomId: string, videos: VideoItem[], member: Mem
   const added: VideoItem[] = [];
   const duplicates: VideoItem[] = [];
   for (const video of videos.slice(0, 50)) {
-    const cleanVideo: VideoItem = {
-      id: video.id,
-      title: video.title,
-      channel: video.channel ?? '',
-      thumbnail: video.thumbnail,
-      duration: video.duration ?? 0,
-    };
+    const cleanVideo = videoMetadata(video);
     const itemRef = ref(db, `rooms/${roomId}/queue/${cleanVideo.id}`);
     const result = await runTransaction(itemRef, (current) => {
       if (current) return undefined;
@@ -323,11 +318,7 @@ function appendHistoryUpdate(
   if (!current) return;
   const historyRef = push(ref(db, `rooms/${roomId}/history`));
   updates[`rooms/${roomId}/history/${historyRef.key!}`] = {
-    id: current.id,
-    title: current.title,
-    channel: current.channel ?? '',
-    thumbnail: current.thumbnail,
-    duration: current.duration ?? 0,
+    ...videoMetadata(current),
     playedAt: serverTimestamp(),
     playedBy: uid,
     addedByName: current.addedByName ?? '',
@@ -353,7 +344,8 @@ export async function selectQueueVideo(
     if (removePrevious) updates[`rooms/${roomId}/queue/${previous.queueId}`] = null;
   }
   updates[`rooms/${roomId}/playback`] = {
-    video: { id: item.id, title: item.title, channel: item.channel ?? '', thumbnail: item.thumbnail, duration: item.duration ?? 0 },
+    video: videoMetadata(item),
+    ...(item.liveStatus === 'live' ? { liveMode: 'edge' as const } : {}),
     status: 'paused',
     position: 0,
     volume,
@@ -425,7 +417,8 @@ export async function advanceQueue(
   }
   const target = loopMode === 'one' || (loopMode === 'all' && !next) ? current : next;
   updates[`rooms/${roomId}/playback`] = {
-    video: target ? { id: target.id, title: target.title, channel: target.channel ?? '', thumbnail: target.thumbnail, duration: target.duration ?? 0 } : null,
+    video: target ? videoMetadata(target) : null,
+    ...(target?.liveStatus === 'live' ? { liveMode: 'edge' as const } : {}),
     // Keep the room clock frozen at zero while the initiating client cues the
     // next iframe. It switches to playing only after YouTube reports CUED.
     status: 'paused',

@@ -412,3 +412,29 @@ Phép thử YouTube thật là tùy chọn: chạy `npm run dev:neon`, rồi ở
 chạy `node scripts/probe-youtube-player.mjs`. Script chỉ mở trang chẩn đoán,
 phát video mẫu và lưu báo cáo/ảnh vào `.migration/`; không kiểm chứng chất lượng
 âm thanh trên phần cứng hoặc kết nối của mạng công ty.
+
+## Livestream và DVR
+
+- Worker nhận diện video đang live, sắp phát và đã kết thúc bằng metadata YouTube;
+  metadata live được cache 15 giây. Khi mở bài, frontend làm mới metadata để nhận
+  diện cả những mục cũ trong hàng đợi; kiểm tra lại mỗi 30 giây khi live hoặc sắp phát.
+- Live mặc định mở tại điểm trực tiếp do YouTube cung cấp, không dùng vị trí 0
+  hoặc thời lượng lưu lúc thêm vào. Timeline tiếp tục tăng khi `getDuration()` của
+  iframe đứng yên. Đây là ước lượng dựa trên vị trí phát sau lần tải live mới;
+  không phải API xác định chính xác cửa sổ DVR của YouTube.
+- Tua hoặc tạm dừng chuyển sang DVR; **Về trực tiếp** tải lại live không kèm
+  timestamp cũ. YouTube quyết định độ trễ, phần được tua lại và nội dung đã phát
+  của livestream/Premiere; app không mở được nội dung chưa được YouTube cho xem.
+- Không tự chuyển bài vì chạm thời lượng snapshot hoặc một sự kiện ENDED local
+  trong lúc metadata vẫn xác nhận live. Video thường vẫn dùng đồng bộ và thời
+  lượng hữu hạn như trước.
+- Khi phát hành cần cập nhật Worker phục vụ metadata (bao gồm media bridge của
+  bản Neon), rồi frontend. Không cần migration SQL.
+
+Trong `#/diagnostics/youtube`, bật **Kiểm tra livestream** để đo vị trí, thời lượng
+YouTube báo và timeline ước lượng mà không tham gia phòng. Khi Vite đang chạy,
+có thể đo link cụ thể bằng:
+
+```powershell
+node scripts/probe-youtube-player.mjs "https://www.youtube.com/watch?v=zdU2gp85pys" --live
+```

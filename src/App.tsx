@@ -2,6 +2,7 @@ import { FormEvent, Fragment, Suspense, lazy, useCallback, useEffect, useMemo, u
 import { roomFailure } from './lib/room-errors';
 import { PlayerResilience, readEmbedPreference, EMBED_PREFERENCE_KEY } from './lib/player-resilience';
 import { tracePlayback, playbackReport } from './lib/playback-trace';
+import { followsLiveEdge, isLiveVideo, timelineEnd } from './lib/live-playback';
 import {
   AudioWaveform,
   ArrowDown,
@@ -54,7 +55,7 @@ import {
 import { Brand } from './components/Brand';
 import { SearchPanel } from './components/SearchPanel';
 import { YouTubePlayer, type PlayerHandle } from './components/YouTubePlayer';
-import { getSponsorSegments } from './lib/api';
+import { getSponsorSegments, getVideo } from './lib/api';
 import {
   addVideos,
   advanceQueue,
@@ -499,6 +500,7 @@ function RoomPage({ roomId }: { roomId: string }) {
   const [fullscreen, setFullscreen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [displayPosition, setDisplayPosition] = useState(0);
+  const [broadcastMetadata, setBroadcastMetadata] = useState<VideoItem | null>(null);
   const [localVolume, setLocalVolume] = useState(() => Number(localStorage.getItem('syncbox:volume') ?? 80));
   const [controlBusy, setControlBusy] = useState(false);
   const [connected, setConnected] = useState<boolean | null>(null);
@@ -536,6 +538,7 @@ function RoomPage({ roomId }: { roomId: string }) {
   });
   const resilience = useRef(new PlayerResilience(performance.now()));
   const lastPlaybackCommand = useRef('');
+  const liveEntryAttempt = useRef('');
   const startupClaim = useRef('');
   const startupRetryAt = useRef(0);
   const attemptMeasurement = useRef({ at: performance.now(), reported: false });
@@ -596,6 +599,30 @@ function RoomPage({ roomId }: { roomId: string }) {
       .sort()[0] ?? '';
   }, [members, meta?.coHosts, meta?.hostUid]);
   const isPlaybackCoordinator = Boolean(uid && uid === playbackCoordinatorUid);
+  const currentVideo = useMemo(() => broadcastMetadata && playback.video && broadcastMetadata.id === playback.video.id ? { ...playback.video, ...broadcastMetadata } : playback.video, [broadcastMetadata, playback.video]);
+  const isLive = isLiveVideo(currentVideo, playback);
+  const metadataReady = broadcastMetadata?.id === playback.video?.id && Boolean(broadcastMetadata);
+  const isUpcoming = currentVideo?.liveStatus === 'upcoming';
+  const atLiveEdge = followsLiveEdge(currentVideo, playback);
+  const timelineDuration = Math.max(1, timelineEnd(currentVideo, playerRef.current?.duration() || 0, isLive));
+  useEffect(() => {
+    const video = playback.video;
+    if (!video) { setBroadcastMetadata(null); return; }
+    let active = true;
+    let timer: number | undefined;
+    let keepPolling = video.liveStatus === 'live' || video.liveStatus === 'upcoming';
+    const refresh = async () => {
+      const updated = await getVideo(video.id, true);
+      if (!active) return;
+      if (updated?.id === video.id) {
+        setBroadcastMetadata(previous => ({ ...video, ...(previous?.id === video.id ? previous : {}), ...updated }));
+        if (updated.liveStatus) keepPolling = updated.liveStatus !== 'ended';
+      }
+      if (keepPolling) timer = window.setTimeout(() => void refresh(), 30000);
+    };
+    void refresh();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [playback.video]);
   const sponsorCategoryKey = meta?.sponsorCategories.join(',') ?? 'sponsor';
   const loopMode: LoopMode = meta?.loopMode ?? 'off';
   const queueDuration = useMemo(() => queue.reduce((total, item) => total + (item.duration ?? 0), 0), [queue]);
@@ -1148,10 +1175,17 @@ function RoomPage({ roomId }: { roomId: string }) {
     const expected = expectedPosition(playback, serverOffset);
     const key = `${playback.video.id}:${playback.revision}:${playback.status}`;
     const previousCommand = lastPlaybackCommand.current;
+    const liveAttempt = `${playback.video.id}:${playerAttempt}:${playerEmbedMode}`;
+    if (atLiveEdge && playback.status === 'playing' && player.duration() > 0 && liveEntryAttempt.current !== liveAttempt) {
+      liveEntryAttempt.current = liveAttempt;
+      if (playback.video.liveStatus !== 'live' || player.duration() - player.currentTime() > 5) player.goLive();
+    }
     // Explicit room commands remain distinct from periodic drift correction.
     if (!lastPlaybackCommand.current) lastPlaybackCommand.current = key;
     if (playback.reason !== 'queue' && lastPlaybackCommand.current !== key && !needsActivationRef.current) {
-      if (Math.abs(player.currentTime() - expected) > 0.25) {
+      lastPlaybackCommand.current = key;
+      if (atLiveEdge) player.goLive();
+      else if (Math.abs(player.currentTime() - expected) > 0.25) {
         player.seek(expected);
         tracePlayback('seek', { reason: playback.reason || 'control', target: expected });
       }
@@ -1160,7 +1194,8 @@ function RoomPage({ roomId }: { roomId: string }) {
     }
     if (playback.status === 'paused' && playback.reason === 'queue') {
       if (isPlaybackCoordinator && previousCommand && previousCommand !== key) {
-        player.seek(0);
+        if (atLiveEdge) player.goLive();
+        else player.seek(0);
         tracePlayback('seek', { reason: 'queue', target: 0 });
       }
       lastPlaybackCommand.current = key;
@@ -1171,7 +1206,7 @@ function RoomPage({ roomId }: { roomId: string }) {
     if (playback.status === 'playing') {
       if (!needsActivationRef.current && player.state() !== 1 && player.state() !== 3) player.play();
     } else player.pause();
-  }, [isPlaybackCoordinator, localVolume, playback, serverOffset]);
+  }, [atLiveEdge, isPlaybackCoordinator, localVolume, playback, playerAttempt, playerEmbedMode, serverOffset]);
 
   useEffect(() => {
     if (connected === false) {
@@ -1215,7 +1250,7 @@ function RoomPage({ roomId }: { roomId: string }) {
   }, [conformPlayer]);
 
   useEffect(() => {
-    if (!playback.video || (playback.status !== 'playing' && playback.reason !== 'queue')) return;
+    if (!playback.video || isUpcoming || (playback.status !== 'playing' && playback.reason !== 'queue')) return;
     if (playback.status === 'paused' && !isPlaybackCoordinator) return;
     const inspect = () => {
       const player = playerRef.current;
@@ -1235,7 +1270,7 @@ function RoomPage({ roomId }: { roomId: string }) {
     };
     const timer = window.setInterval(inspect, 4000);
     return () => window.clearInterval(timer);
-  }, [isPlaybackCoordinator, playback.reason, playback.status, playback.video]);
+  }, [isUpcoming, isPlaybackCoordinator, playback.reason, playback.status, playback.video]);
 
   useEffect(() => {
     let resumeTimer: number | undefined;
@@ -1273,7 +1308,7 @@ function RoomPage({ roomId }: { roomId: string }) {
   }, [playback, serverOffset]);
 
   useEffect(() => {
-    if (!isPlaybackCoordinator || playback.status !== 'playing' || !playback.video) return undefined;
+    if (!isPlaybackCoordinator || playback.status !== 'playing' || !playback.video || isLive || isUpcoming || (!playback.video.liveStatus && !metadataReady)) return undefined;
     const timer = window.setInterval(() => {
       const duration = playback.video?.duration || playerRef.current?.duration() || 0;
       if (duration <= 0 || expectedPosition(playback, serverOffset) < duration + 0.75) return;
@@ -1284,7 +1319,13 @@ function RoomPage({ roomId }: { roomId: string }) {
       });
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [isPlaybackCoordinator, loopMode, playback, serverOffset]);
+  }, [isLive, isUpcoming, isPlaybackCoordinator, loopMode, metadataReady, playback, serverOffset]);
+
+  useEffect(() => {
+    if (!metadataReady || isLive || isUpcoming || !isPlaybackCoordinator || playerRef.current?.state() !== 0 || handledEndedRevision.current === playback.revision) return;
+    handledEndedRevision.current = playback.revision;
+    void skipRef.current(loopMode).catch(() => undefined);
+  }, [isLive, isUpcoming, isPlaybackCoordinator, loopMode, metadataReady, playback.revision]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -1296,13 +1337,13 @@ function RoomPage({ roomId }: { roomId: string }) {
       const guard = resilience.current;
       guard.observe({ state: player.state(), position: player.currentTime(), loaded: player.loadedFraction() }, now);
       const drift = expected - player.currentTime();
-      tracePlayback('sample', { state: player.state(), position: player.currentTime(), loadedFraction: player.loadedFraction(), drift, connected: connected === true });
-      if (player.videoId() === playback.video.id && guard.shouldCorrect(drift, now, needsActivationRef.current || Boolean(playerIssue))) {
+      tracePlayback('sample', { state: player.state(), position: player.currentTime(), loadedFraction: player.loadedFraction(), drift, duration: player.duration(), live: isLive, liveEdge: atLiveEdge, connected: connected === true });
+      if (!atLiveEdge && !isUpcoming && metadataReady && player.videoId() === playback.video.id && guard.shouldCorrect(drift, now, needsActivationRef.current || Boolean(playerIssue))) {
         player.seek(expected);
         tracePlayback('seek', { reason: 'drift', target: expected, drift });
       }
 
-      if (!isOwner || !meta?.sponsorBlockEnabled) return;
+      if (!isOwner || !meta?.sponsorBlockEnabled || isLive || isUpcoming) return;
       const current = player.currentTime();
       const match = segments.find(({ segment, actionType }) => actionType === 'skip' && current >= segment[0] && current < segment[1] - 0.2);
       if (!match) return;
@@ -1312,7 +1353,7 @@ function RoomPage({ roomId }: { roomId: string }) {
       void writePlayback(roomId, uid, { position: match.segment[1], status: 'playing', reason: 'sponsorblock' });
     }, 500);
     return () => window.clearInterval(timer);
-  }, [connected, isOwner, meta?.sponsorBlockEnabled, playback, playerIssue, roomId, segments, serverOffset, uid]);
+  }, [atLiveEdge, connected, isLive, isUpcoming, isOwner, meta?.sponsorBlockEnabled, metadataReady, playback, playerIssue, roomId, segments, serverOffset, uid]);
 
   async function addToQueue(videos: VideoItem[]) {
     if (!me) return;
@@ -1433,7 +1474,7 @@ function RoomPage({ roomId }: { roomId: string }) {
         player?.pause();
         const position = player?.currentTime() ?? expectedPosition(playback, serverOffset);
         setDisplayPosition(position);
-        await writePlayback(roomId, uid, { status, position, reason: 'control' });
+        await writePlayback(roomId, uid, { status, position, reason: 'control', ...(isLive ? { liveMode: 'dvr' as const } : {}) });
       } else {
         // A paused room has one canonical timestamp. Do not read a potentially
         // drifting iframe position when resuming.
@@ -1441,7 +1482,8 @@ function RoomPage({ roomId }: { roomId: string }) {
           ? playback.position
           : player?.currentTime() ?? expectedPosition(playback, serverOffset);
         await writePlayback(roomId, uid, { status, position, reason: 'control' });
-        player?.seek(position);
+        if (atLiveEdge) player?.goLive();
+        else player?.seek(position);
         player?.play();
       }
     } catch (cause) {
@@ -1463,7 +1505,8 @@ function RoomPage({ roomId }: { roomId: string }) {
     await advanceQueue(roomId, uid, queue, playback.video?.id, playback.volume, mode, queueHistory, preserveCurrent);
     logActivity(activityText ? 'video_error' : 'track_change', activityText ?? `chuyển sang ${target ? `“${target.title}”` : 'cuối queue'}`);
     if (target && target.id === playback.video?.id) {
-      playerRef.current?.seek(0);
+      if (target.liveStatus === 'live') playerRef.current?.goLive();
+      else playerRef.current?.seek(0);
       playerRef.current?.play();
     }
   }
@@ -1484,7 +1527,16 @@ function RoomPage({ roomId }: { roomId: string }) {
   async function seekTo(position: number) {
     if (!isHost) return;
     playerRef.current?.seek(position);
-    await writePlayback(roomId, uid, { position, status: playback.status, reason: 'control' });
+    await writePlayback(roomId, uid, { position, status: playback.status, reason: 'control', ...(isLive ? { liveMode: 'dvr' as const } : {}) });
+  }
+
+  async function goToLive() {
+    if (!canControlPlayback || !isLive || controlBusy) return;
+    setControlBusy(true);
+    try {
+      await writePlayback(roomId, uid, { liveMode: 'edge', position: 0, status: 'playing', playbackRate: 1, reason: 'control' });
+    } catch (cause) { showNotice(cause instanceof Error ? cause.message : 'Không thể về trực tiếp.', 'error'); }
+    finally { setControlBusy(false); }
   }
 
   async function changePlaybackRate(playbackRate: number) {
@@ -1548,7 +1600,8 @@ function RoomPage({ roomId }: { roomId: string }) {
       await selectQueueVideo(roomId, uid, item, previous, playback.volume, loopMode === 'off', queueHistory);
       logActivity('track_change', `chọn phát “${item.title}”`);
       if (item.id === playback.video?.id) {
-        playerRef.current?.seek(0);
+        if (item.liveStatus === 'live') playerRef.current?.goLive();
+        else playerRef.current?.seek(0);
         playerRef.current?.play();
       }
     } catch (cause) {
@@ -1620,6 +1673,7 @@ function RoomPage({ roomId }: { roomId: string }) {
   handlePlayerPlayingRef.current = handlePlayerPlaying;
 
   function handlePlayerEnded() {
+    if (isLive || isUpcoming || !metadataReady) return;
     if (!isPlaybackCoordinator || handledEndedRevision.current === playback.revision) return;
     handledEndedRevision.current = playback.revision;
     void skip(loopMode).catch((cause) => {
@@ -1927,7 +1981,7 @@ function RoomPage({ roomId }: { roomId: string }) {
     if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
     const duration = playback.video?.duration ?? 0;
     try {
-      if (!playback.video || !Number.isFinite(duration) || duration <= 0) {
+      if (!playback.video || isLive || isUpcoming || !Number.isFinite(duration) || duration <= 0) {
         navigator.mediaSession.setPositionState();
         return;
       }
@@ -1939,7 +1993,7 @@ function RoomPage({ roomId }: { roomId: string }) {
     } catch {
       // Some browsers expose Media Session but reject position state for iframe media.
     }
-  }, [displayPosition, playback.video, playback.playbackRate]);
+  }, [displayPosition, isLive, isUpcoming, playback.video, playback.playbackRate]);
 
   useEffect(() => {
     if (!('mediaSession' in navigator)) return;
@@ -2010,9 +2064,11 @@ function RoomPage({ roomId }: { roomId: string }) {
                 key={`${playback.video.id}-${playerAttempt}-${playerEmbedMode}`}
                 ref={playerRef}
                 videoId={playback.video.id}
-                startSeconds={expectedPosition(playback, serverOffset)}
+                live={isLive}
+                followLive={atLiveEdge}
+                startSeconds={atLiveEdge || isUpcoming ? undefined : expectedPosition(playback, serverOffset)}
                 autoPlay={playback.status === 'playing' || (playback.reason === 'queue' && isPlaybackCoordinator)}
-                playbackRate={playback.playbackRate ?? 1}
+                playbackRate={atLiveEdge ? 1 : playback.playbackRate ?? 1}
                 embedMode={playerEmbedMode}
                 onPlaybackRates={setAvailablePlaybackRates}
                 onReady={conformPlayer}
@@ -2020,6 +2076,7 @@ function RoomPage({ roomId }: { roomId: string }) {
                 onPlaying={handlePlayerPlaying}
                 onState={(state, videoId) => {
                   if (videoId !== playback.video?.id) return;
+                  if (state === 1 && atLiveEdge) conformPlayer();
                   const player = playerRef.current;
                   resilience.current.observe({ state, position: player?.currentTime() ?? 0, loaded: player?.loadedFraction() ?? 0 }, performance.now());
                   if (state === 3 && performance.now() - lastBufferDiagnostic.current > 15000) {
@@ -2113,7 +2170,7 @@ function RoomPage({ roomId }: { roomId: string }) {
                     <div className="queue-copy">
                       <strong title={item.title}>{item.title}</strong>
                       <span title={item.channel}>{item.channel}</span>
-                      <small title={`Thêm bởi ${item.addedByName}${item.duration ? ` · ${formatDuration(item.duration)}` : ''}`}>thêm bởi <b>{item.addedByName}</b> {item.duration ? `· ${formatDuration(item.duration)}` : ''}</small>
+                      <small title={`Thêm bởi ${item.addedByName}${item.duration ? ` · ${formatDuration(item.duration)}` : ''}`}>thêm bởi <b>{item.addedByName}</b> {item.liveStatus === 'live' ? '· TRỰC TIẾP' : item.liveStatus === 'upcoming' ? '· Sắp phát' : item.duration ? `· ${formatDuration(item.duration)}` : ''}</small>
                       {item.playbackIssue && <span className="queue-issue" title={item.playbackIssue.message}><WifiOff size={11} /> {item.playbackIssue.status === 'retrying' ? 'Đang thử lại' : 'Không phát được'}{item.playbackIssue.code ? ` · lỗi ${item.playbackIssue.code}` : ''}</span>}
                     </div>
                     <div className="queue-item-actions">
@@ -2333,23 +2390,23 @@ function RoomPage({ roomId }: { roomId: string }) {
               aria-label="Vị trí phát"
               type="range"
               min="0"
-              max={Math.max(1, playerRef.current?.duration() || playback.video?.duration || 1)}
+              max={timelineDuration}
               step="1"
-              value={Math.min(displayPosition, playerRef.current?.duration() || playback.video?.duration || 1)}
-              disabled={!isHost || !playback.video}
+              value={Math.min(displayPosition, timelineDuration)}
+              disabled={!isHost || !playback.video || isUpcoming}
               onChange={(event) => setDisplayPosition(Number(event.target.value))}
               onPointerUp={(event) => void seekTo(Number((event.target as HTMLInputElement).value))}
               onKeyUp={(event) => { if (event.key === 'Enter') void seekTo(Number((event.target as HTMLInputElement).value)); }}
             />
-            <span>{formatDuration(playerRef.current?.duration() || playback.video?.duration) || '0:00'}</span>
+            {isLive ? <button className={`live-edge-button ${atLiveEdge ? 'active' : ''}`} aria-label="Về trực tiếp" onClick={() => void goToLive()} disabled={!canControlPlayback || controlBusy}>{atLiveEdge ? '● TRỰC TIẾP' : 'Về trực tiếp'}</button> : <span>{isUpcoming ? 'Sắp phát' : formatDuration(playerRef.current?.duration() || playback.video?.duration) || '0:00'}</span>}
           </div>
           <div className="device-controls">
             <label className="playback-speed" title="Tốc độ phát chung của phòng">
               <span>Speed</span>
               <select
                 aria-label="Tốc độ phát"
-                value={playback.playbackRate ?? 1}
-                disabled={!canControlPlayback || !playback.video || controlBusy}
+                value={atLiveEdge ? 1 : playback.playbackRate ?? 1}
+                disabled={!canControlPlayback || !playback.video || controlBusy || atLiveEdge}
                 onChange={(event) => void changePlaybackRate(Number(event.target.value))}
               >
                 {[0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3, 3.25, 3.5, 3.75, 4].map((rate) => (

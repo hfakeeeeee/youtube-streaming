@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { tracePlayback } from '../lib/playback-trace';
+import { LiveClock } from '../lib/live-playback';
 
 declare global {
   interface Window {
@@ -14,9 +15,11 @@ export interface PlayerHandle {
   seek: (seconds: number) => void;
   currentTime: () => number;
   duration: () => number;
+  reportedDuration: () => number;
   state: () => number;
   videoId: () => string;
   loadedFraction: () => number;
+  goLive: () => void;
   setVolume: (volume: number) => void;
   activate: () => void;
 }
@@ -25,6 +28,8 @@ interface Props {
   videoId?: string;
   startSeconds?: number;
   autoPlay?: boolean;
+  live?: boolean;
+  followLive?: boolean;
   playbackRate?: number;
   embedMode?: 'private' | 'standard';
   onReady?: () => void;
@@ -98,7 +103,7 @@ function buildEmbedUrl(videoId: string | undefined, startSeconds: number, embedM
 }
 
 export const YouTubePlayer = forwardRef<PlayerHandle, Props>(function YouTubePlayer(
-  { videoId, startSeconds = 0, autoPlay = false, playbackRate = 1, embedMode = 'private', onReady, onCued, onPlaying, onState, onEnded, onError, onAutoplayBlocked, onUnavailable, onPlaybackRates },
+  { videoId, startSeconds = 0, autoPlay = false, live = false, followLive = true, playbackRate = 1, embedMode = 'private', onReady, onCued, onPlaying, onState, onEnded, onError, onAutoplayBlocked, onUnavailable, onPlaybackRates },
   forwardedRef,
 ) {
   const mountRef = useRef<HTMLDivElement>(null);
@@ -108,6 +113,12 @@ export const YouTubePlayer = forwardRef<PlayerHandle, Props>(function YouTubePla
   const initialVideo = useRef({ videoId, startSeconds, embedMode });
   const latestStartSeconds = useRef(startSeconds);
   const latestPlaybackRate = useRef(playbackRate);
+  const latestLive = useRef(live);
+  latestLive.current = live;
+  const latestFollowLive = useRef(followLive);
+  latestFollowLive.current = followLive;
+  const awaitingLiveReload = useRef(false);
+  const liveClock = useRef(new LiveClock());
   const playRequestedAt = useRef<number | undefined>(undefined);
   latestPlaybackRate.current = playbackRate;
   const [ready, setReady] = useState(false);
@@ -119,10 +130,28 @@ export const YouTubePlayer = forwardRef<PlayerHandle, Props>(function YouTubePla
     pause: () => playerRef.current?.pauseVideo?.(),
     seek: (seconds) => playerRef.current?.seekTo?.(Math.max(0, seconds), true),
     currentTime: () => Number(playerRef.current?.getCurrentTime?.() ?? 0),
-    duration: () => Number(playerRef.current?.getDuration?.() ?? 0),
+    duration: () => {
+      const reported = Number(playerRef.current?.getDuration?.() ?? 0);
+      const position = Number(playerRef.current?.getCurrentTime?.() ?? 0);
+      if (latestLive.current && latestFollowLive.current && !awaitingLiveReload.current && !liveClock.current.anchored && playerRef.current?.getPlayerState?.() === 1) liveClock.current.anchor(position, performance.now());
+      return latestLive.current ? liveClock.current.duration(reported, position, performance.now()) : reported;
+    },
+    reportedDuration: () => Number(playerRef.current?.getDuration?.() ?? 0),
     state: () => Number(playerRef.current?.getPlayerState?.() ?? -1),
     videoId: () => String(playerRef.current?.getVideoData?.()?.video_id ?? ''),
     loadedFraction: () => Number(playerRef.current?.getVideoLoadedFraction?.() ?? 0),
+    goLive: () => {
+      const id = String(playerRef.current?.getVideoData?.()?.video_id ?? '');
+      if (!id) return;
+      // Request a fresh live manifest without a saved start timestamp. Seeking
+      // to getDuration() can otherwise land on the old submit-time snapshot.
+      liveClock.current = new LiveClock();
+      awaitingLiveReload.current = true;
+      playerRef.current?.loadVideoById?.({ videoId: id });
+      playRequestedAt.current ??= performance.now();
+      playerRef.current?.playVideo?.();
+      tracePlayback('go_live', { reload: true });
+    },
     setVolume: (volume) => playerRef.current?.setVolume?.(Math.min(100, Math.max(0, volume))),
     activate: () => {
       playRequestedAt.current ??= performance.now();
@@ -183,6 +212,10 @@ export const YouTubePlayer = forwardRef<PlayerHandle, Props>(function YouTubePla
             const currentId = String(playerRef.current?.getVideoData?.()?.video_id ?? '');
             if (currentId !== initialVideo.current.videoId) return;
             const now = performance.now();
+            if (event.data === 1) {
+              awaitingLiveReload.current = false;
+              if (latestLive.current && latestFollowLive.current && !liveClock.current.anchored) liveClock.current.anchor(Number(playerRef.current?.getCurrentTime?.() ?? 0), now);
+            }
             tracePlayback('player_state', { state: event.data });
             if (event.data === 3) bufferingAt ??= now;
             else if (bufferingAt !== undefined) {

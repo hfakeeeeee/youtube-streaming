@@ -11,17 +11,18 @@ const states: Record<number, string> = { '-1': 'Chưa bắt đầu', 0: 'Đã k�
 export default function YouTubeDiagnostics() {
   const [input, setInput] = useState('M7lc1UVf-VE');
   const [mode, setMode] = useState<EmbedMode>('private');
-  const [run, setRun] = useState<{ videoId: string; mode: EmbedMode; attempt: number } | null>(null);
+  const [live, setLive] = useState(false);
+  const [run, setRun] = useState<{ videoId: string; mode: EmbedMode; live: boolean; attempt: number } | null>(null);
   const [ready, setReady] = useState(false);
   const [message, setMessage] = useState('Chưa kiểm tra. Mở trang này chưa kết nối YouTube.');
-  const [sample, setSample] = useState({ state: -1, position: 0, loaded: 0 });
+  const [sample, setSample] = useState({ state: -1, position: 0, loaded: 0, duration: 0, reportedDuration: 0 });
   const player = useRef<PlayerHandle>(null);
   useEffect(() => {
     if (!run) return;
     const timer = window.setInterval(() => {
-      const next = { state: player.current?.state() ?? -1, position: player.current?.currentTime() ?? 0, loaded: player.current?.loadedFraction() ?? 0 };
+      const next = { state: player.current?.state() ?? -1, position: player.current?.currentTime() ?? 0, loaded: player.current?.loadedFraction() ?? 0, duration: player.current?.duration() ?? 0, reportedDuration: player.current?.reportedDuration() ?? 0 };
       setSample(next);
-      tracePlayback('sample', { state: next.state, position: next.position, loadedFraction: next.loaded });
+      tracePlayback('sample', { state: next.state, position: next.position, loadedFraction: next.loaded, duration: next.duration, reportedDuration: next.reportedDuration });
     }, 500);
     return () => window.clearInterval(timer);
   }, [run]);
@@ -33,7 +34,7 @@ export default function YouTubeDiagnostics() {
     if (!/^[\w-]{11}$/.test(videoId)) { setMessage('Nhập video ID hoặc liên kết YouTube hợp lệ.'); return; }
     setReady(false);
     setMessage('Đang tải player. Khi sẵn sàng, bấm Phát thử để đo đường media.');
-    setRun(previous => ({ videoId, mode, attempt: (previous?.attempt ?? 0) + 1 }));
+    setRun(previous => ({ videoId, mode, live, attempt: (previous?.attempt ?? 0) + 1 }));
   }
   function download() {
     const blob = new Blob([JSON.stringify(playbackReport(), null, 2)], { type: 'application/json' });
@@ -53,22 +54,25 @@ export default function YouTubeDiagnostics() {
       <label>Video ID hoặc liên kết<input value={input} onChange={event => setInput(event.target.value)} /></label>
       <label>Chế độ<select value={mode} onChange={event => setMode(event.target.value as EmbedMode)}><option value="private">Riêng tư · nocookie</option><option value="standard">Tương thích · youtube.com</option></select></label>
     </div>
+    <label><input type="checkbox" checked={live} onChange={event => setLive(event.target.checked)}/> Kiểm tra livestream</label>
     <div className="fc-actions">
       <button className="primary-button" onClick={start}>Tải player thử</button>
       <button disabled={!ready} onClick={() => { tracePlayback('manual_play'); player.current?.activate(); }}>Phát thử</button>
       <button disabled={!ready} onClick={() => player.current?.pause()}>Tạm dừng</button>
+      {run?.live && <button disabled={!ready} onClick={() => player.current?.goLive()}>Về trực tiếp</button>}
       <button disabled={!run} onClick={() => { setRun(null); setReady(false); setMessage('Đã dừng phép thử.'); }}>Dừng phép thử</button>
       <button onClick={download}>Tải báo cáo JSON</button>
     </div>
     <p role="status" aria-live="polite">{message}</p>
-    {run && <div className="yd-player"><YouTubePlayer key={`${run.videoId}:${run.mode}:${run.attempt}`} ref={player} videoId={run.videoId} embedMode={run.mode} autoPlay={false}
+    {run && <div className="yd-player"><YouTubePlayer key={`${run.videoId}:${run.mode}:${run.attempt}`} ref={player} videoId={run.videoId} embedMode={run.mode} live={run.live} autoPlay={false}
       onReady={() => { setReady(true); setMessage('Player sẵn sàng. Bấm Phát thử để kiểm tra media.'); }}
       onState={state => setMessage(states[state] || `Trạng thái ${state}`)}
       onError={code => setMessage(`YouTube báo lỗi ${code}. Mã lỗi không tự xác định bên chặn kết nối.`)}
       onAutoplayBlocked={() => setMessage('Trình duyệt cần thao tác trực tiếp. Bấm Phát thử.')}
       onUnavailable={reason => setMessage(`Player chưa sẵn sàng (${reason}). Không tự đổi chế độ; bạn có thể chọn thử lại.`)}
     /></div>}
-    <dl className="yd-metrics"><div><dt>Trạng thái</dt><dd>{states[sample.state]}</dd></div><div><dt>Vị trí phát</dt><dd>{sample.position.toFixed(1)} giây</dd></div><div><dt>Tỷ lệ nạp ước tính</dt><dd>{(sample.loaded * 100).toFixed(1)}%</dd></div></dl>
+    <dl className="yd-metrics"><div><dt>Trạng thái</dt><dd>{states[sample.state]}</dd></div><div><dt>Vị trí phát</dt><dd>{sample.position.toFixed(1)} giây</dd></div><div><dt>Tỷ lệ nạp ước tính</dt><dd>{(sample.loaded * 100).toFixed(1)}%</dd></div><div><dt>Độ dài hiện tại</dt><dd>{sample.duration.toFixed(1)} giây</dd></div></dl>
+    {run?.live && <p className="fc-muted">YouTube báo độ dài {sample.reportedDuration.toFixed(1)} giây. Mốc live được ước lượng tiến theo thời gian khi giá trị này đứng yên; phạm vi xem lại thực tế vẫn do YouTube và cài đặt DVR của luồng quyết định.</p>}
     <p className="fc-muted">Báo cáo giữ tối đa 240 sự kiện trong bộ nhớ của tab, gồm thời gian tải API/player, buffering và trạng thái phát. Không ghi vào Neon, không xuất cookie, token hay URL media có chữ ký. Để lấy lịch sử lỗi của phòng, dùng nút Sao chép chẩn đoán tại player trong phòng.</p>
   </main>;
 }

@@ -67,6 +67,17 @@ test('room data reads require membership and reject banned stale members', () =>
   root.rooms.ABC234.bans = { listener: { uid: 'listener' } };
   assert.equal(canRead('listener', root, 'rooms/ABC234/playback'), false);
 });
+
+test('live metadata and edge/DVR controls keep existing room authorization', () => {
+  const changes = {
+    'rooms/ABC234/playback/liveMode': 'edge',
+    'rooms/ABC234/playback/video': { id: 'zdU2gp85pys', title: 'Live', thumbnail: 'x', duration: 0, liveStatus: 'live' },
+  };
+  const result = applyChanges('owner', fixture(), changes, time);
+  assert.equal(result.rooms.ABC234.playback.video.liveStatus, 'live');
+  assert.equal(applyChanges('dj', result, { 'rooms/ABC234/playback/liveMode': 'dvr' }, time).rooms.ABC234.playback.liveMode, 'dvr');
+  assert.throws(() => applyChanges('listener', fixture(), changes, time), /denied/i);
+});
 test('owner/cohost/DJ can control playback, listener cannot; invalid values are rejected', () => {
   for (const uid of ['owner', 'cohost', 'dj'])
     assert.equal(

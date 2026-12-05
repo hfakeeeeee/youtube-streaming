@@ -1,3 +1,4 @@
+import { videoFromItem, type YouTubeItem } from './youtube-metadata';
 export interface Env {
   YOUTUBE_API_KEY?: string;
   NEON_DATABASE_URL?: string;
@@ -18,19 +19,6 @@ interface SearchQuota {
   used: number;
   remaining: number;
   estimated: true;
-}
-
-interface YouTubeSnippet {
-  title: string;
-  channelTitle: string;
-  thumbnails: Record<string, { url: string }>;
-  resourceId?: { videoId?: string };
-}
-
-interface YouTubeItem {
-  id: string | { videoId?: string };
-  snippet: YouTubeSnippet;
-  contentDetails?: { duration?: string; videoId?: string };
 }
 
 const ALLOWED_CATEGORIES = new Set([
@@ -58,28 +46,6 @@ function json(request: Request, env: Env, body: unknown, status = 200, cacheSeco
       'X-Content-Type-Options': 'nosniff',
     },
   });
-}
-
-function durationToSeconds(value?: string): number | undefined {
-  if (!value) return undefined;
-  const match = value.match(/^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/);
-  if (!match) return undefined;
-  return Number(match[1] ?? 0) * 3600 + Number(match[2] ?? 0) * 60 + Number(match[3] ?? 0);
-}
-
-function videoFromItem(item: YouTubeItem) {
-  const id = typeof item.id === 'string'
-    ? item.id
-    : item.id.videoId ?? item.contentDetails?.videoId ?? item.snippet.resourceId?.videoId;
-  if (!id) return null;
-  const thumbnails = item.snippet.thumbnails;
-  return {
-    id,
-    title: item.snippet.title,
-    channel: item.snippet.channelTitle,
-    thumbnail: thumbnails.medium?.url ?? thumbnails.high?.url ?? thumbnails.default?.url ?? `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
-    duration: durationToSeconds(item.contentDetails?.duration),
-  };
 }
 
 async function youtube(path: string, params: URLSearchParams, env: Env) {
@@ -529,9 +495,9 @@ async function search(request: Request, env: Env, url: URL) {
 
 async function video(request: Request, env: Env, videoId: string) {
   if (!/^[\w-]{11}$/.test(videoId)) return json(request, env, { error: 'Video ID không hợp lệ.' }, 400);
-  const items = await youtube('videos', new URLSearchParams({ part: 'snippet,contentDetails,status', id: videoId }), env);
+  const items = await youtube('videos', new URLSearchParams({ part: 'snippet,contentDetails,status,liveStreamingDetails', id: videoId }), env);
   const result = items[0] && videoFromItem(items[0]);
-  return result ? json(request, env, result, 200, 86400) : json(request, env, { error: 'Không tìm thấy video.' }, 404);
+  return result ? json(request, env, result, 200, result.liveStatus === 'live' || result.liveStatus === 'upcoming' ? 15 : 86400) : json(request, env, { error: 'Không tìm thấy video.' }, 404);
 }
 
 async function playlist(request: Request, env: Env, playlistId: string) {
@@ -542,10 +508,10 @@ async function playlist(request: Request, env: Env, playlistId: string) {
   }), env);
   const ids = playlistItems.map((item) => item.contentDetails?.videoId).filter((id): id is string => Boolean(id));
   if (!ids.length) return json(request, env, [], 200, 3600);
-  const details = await youtube('videos', new URLSearchParams({ part: 'snippet,contentDetails,status', id: ids.join(',') }), env);
+  const details = await youtube('videos', new URLSearchParams({ part: 'snippet,contentDetails,status,liveStreamingDetails', id: ids.join(',') }), env);
   const byId = new Map(details.map((item) => [typeof item.id === 'string' ? item.id : '', videoFromItem(item)]));
   const result = ids.map((id) => byId.get(id)).filter(Boolean);
-  return json(request, env, result, 200, 3600);
+  return json(request, env, result, 200, result.some(item => item?.liveStatus === 'live' || item?.liveStatus === 'upcoming') ? 15 : 3600);
 }
 
 async function sha256Prefix(value: string, length = 4) {

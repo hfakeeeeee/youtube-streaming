@@ -11,17 +11,19 @@ async function fixture(browser, options = {}) {
   const uid = options.uid || 'owner';
   const data = {
     meta: { name: 'Player test fixture', hostUid: 'owner', createdAt: now, expiresAt: now + 86400000, sponsorCategories: ['sponsor'], sponsorBlockEnabled: Boolean(options.sponsor), loopMode: 'off' },
-    playback: { video: { id: videoId, title: 'Fixture track', duration: 600, channel: 'Fixture' }, status: options.queued ? 'paused' : 'playing', reason: options.queued ? 'queue' : 'control', position: 60, volume: 80, updatedAt: now, revision: 1, changedBy: 'owner' },
+    playback: { video: { id: videoId, title: 'Fixture track', duration: options.live ? 10 : 600, channel: 'Fixture', ...(options.live && !options.legacyLive ? { liveStatus: 'live' } : {}) }, status: options.queued ? 'paused' : 'playing', reason: options.queued ? 'queue' : 'control', position: options.live ? 0 : 60, volume: 80, updatedAt: now, revision: 1, changedBy: 'owner' },
     members: { owner: { uid: 'owner', name: 'Owner fixture', role: 'host', joinedAt: now, online: options.ownerOnline !== false }, dj: { uid: 'dj', name: 'DJ fixture', role: 'dj', joinedAt: now, online: true } },
   };
   await page.clock.install();
-  await context.addInitScript(({ endpoint, uid, noApi, standard, neverReady }) => {
+  await context.addInitScript(({ endpoint, uid, noApi, standard, neverReady, live }) => {
     if (location.origin !== 'http://localhost:5173') return;
     localStorage.setItem('syncbox:neon:pilot-session', JSON.stringify({ uid, endpoint, token: 'a'.repeat(64) }));
     sessionStorage.setItem('syncbox:youtube-embed-mode', 'standard');
     if (standard) sessionStorage.setItem('syncbox:youtube-embed-mode:v2', JSON.stringify({ mode: 'standard', expiresAt: Date.now() + 1800000 }));
     window.fixture = { state: 3, position: 0, loaded: 0, playable: false, blocked: false, instances: [], seeks: [], plays: 0, base: performance.now() };
     const f = window.fixture;
+    f.live = live; f.liveStart = performance.now(); f.liveDuration = 18720; f.liveLoads = [];
+    if (live) f.position = 18718;
     f.emit = (state, position = f.position) => {
       f.state = state; f.position = position; f.base = performance.now();
       f.instances.at(-1)?.options.events.onStateChange({ data: state });
@@ -38,7 +40,14 @@ async function fixture(browser, options = {}) {
         }
         getVideoData() { return { video_id: this.id }; }
         getCurrentTime() { return f.position + (f.state === 1 ? (performance.now() - f.base) / 1000 : 0); }
-        getDuration() { return 600; }
+        getDuration() { return f.live ? f.liveDuration : 600; }
+        loadVideoById(args) {
+          this.id = args.videoId;
+          f.liveDuration = 18720 + (performance.now() - f.liveStart) / 1000;
+          const position = f.live ? f.liveDuration - 2 : args.startSeconds || 0;
+          f.liveLoads.push({ position, startSeconds: args.startSeconds ?? null });
+          f.emit(f.playable ? 1 : 3, position);
+        }
         getPlayerState() { return f.state; }
         getVideoLoadedFraction() { return f.loaded; }
         getAvailablePlaybackRates() { return [0.5, 1, 1.5, 2]; }
@@ -56,12 +65,13 @@ async function fixture(browser, options = {}) {
         destroy() { this.destroyed = true; }
       },
     };
-  }, { endpoint, uid, noApi: options.noApi || false, standard: options.standard || false, neverReady: options.neverReady || false });
+  }, { endpoint, uid, noApi: options.noApi || false, standard: options.standard || false, neverReady: options.neverReady || false, live: Boolean(options.live) });
   await context.route('**/*', async route => {
     const url = new URL(route.request().url());
     if (url.origin === 'http://localhost:5173') return route.continue();
     if (url.origin !== endpoint) return route.abort();
     if (url.pathname.startsWith('/api/sponsor/')) return route.fulfill({ json: options.sponsor ? [{ segment: [0, 10], actionType: 'skip', category: 'sponsor', UUID: 'fixture' }] : [] });
+    if (url.pathname.startsWith('/api/videos/')) return route.fulfill({ json: options.legacyLive ? { ...data.playback.video, liveStatus: 'live', duration: 0 } : data.playback.video });
     if (url.pathname === '/api/me') return route.fulfill({ json: { uid } });
     if (url.pathname === '/api/data' && route.request().method() === 'GET') {
       let value = data;
@@ -280,5 +290,62 @@ test('repeating the same queued video seeks to zero once before a guarded start'
     await f.page.clock.runFor(5000);
     await expect.poll(() => f.writes.filter(write => write.startPlayback).length).toBe(1);
     expect(await f.page.evaluate(() => window.fixture.seeks.filter(seek => seek.position === 0).length)).toBe(1);
+  } finally { await f.context.close(); }
+});
+
+test('live edge keeps moving beyond submit-time duration without clock seeks or auto-advance', async ({ browser }) => {
+  const f = await fixture(browser, { live: true });
+  try {
+    await f.open();
+    await f.page.evaluate(() => window.fixture.emit(1, window.fixture.instances.at(-1).getDuration() - 2));
+    await f.page.clock.runFor(90000);
+    await expect(f.page.getByRole('button', { name: 'Về trực tiếp', exact: true })).toBeVisible();
+    expect(Number(await f.page.getByRole('slider', { name: 'Vị trí phát' }).getAttribute('max'))).toBeGreaterThan(18800);
+    expect(await f.page.evaluate(() => window.fixture.seeks.every(seek => seek.position > 18000))).toBe(true);
+    expect(f.writes.some(write => Object.keys(write.changes || {}).some(path => path.includes('/playback') || path.includes('/queue')))).toBe(false);
+    expect(await f.page.locator('.youtube-player iframe').getAttribute('src')).not.toContain('start=');
+  } finally { await f.context.close(); }
+});
+
+test('live DVR rewind is explicit, and return-to-live targets the current moving edge', async ({ browser }) => {
+  const f = await fixture(browser, { live: true });
+  try {
+    await f.open();
+    await f.page.evaluate(() => window.fixture.emit(1, 18718));
+    await f.page.getByRole('slider', { name: 'Vị trí phát' }).evaluate(slider => { slider.value = '100'; });
+    await f.page.getByRole('slider', { name: 'Vị trí phát' }).dispatchEvent('pointerup');
+    await expect.poll(() => f.writes.some(write => write.changes?.[`rooms/${roomId}/playback/liveMode`] === 'dvr')).toBe(true);
+    f.publish('playback', { ...f.data.playback, liveMode: 'dvr', position: 100, revision: 2 });
+    await expect(f.page.getByRole('button', { name: 'Về trực tiếp', exact: true })).toHaveText('Về trực tiếp');
+    await f.page.clock.runFor(20000);
+    await f.page.getByRole('button', { name: 'Về trực tiếp', exact: true }).click();
+    await expect.poll(() => f.writes.some(write => write.changes?.[`rooms/${roomId}/playback/liveMode`] === 'edge')).toBe(true);
+    f.publish('playback', { ...f.data.playback, liveMode: 'edge', position: 0, revision: 3 });
+    await expect.poll(() => f.page.evaluate(() => window.fixture.liveLoads.at(-1)?.position > 18730)).toBe(true);
+    expect(await f.page.evaluate(() => window.fixture.liveLoads.at(-1)?.startSeconds)).toBe(null);
+  } finally { await f.context.close(); }
+});
+
+test('a live ENDED event does not skip the room until fresh metadata confirms actual end', async ({ browser }) => {
+  const f = await fixture(browser, { live: true });
+  try {
+    await f.open();
+    await f.page.evaluate(() => window.fixture.emit(0, 18720));
+    await f.page.clock.runFor(1000);
+    expect(f.writes.some(write => Object.keys(write.changes || {}).some(path => path.includes('/playback')))).toBe(false);
+    f.data.playback.video = { ...f.data.playback.video, liveStatus: 'ended', duration: 18720 };
+    await f.page.clock.runFor(31000);
+    await expect.poll(() => f.writes.some(write => Object.hasOwn(write.changes || {}, `rooms/${roomId}/playback`))).toBe(true);
+  } finally { await f.context.close(); }
+});
+
+test('old queue entries are reclassified as live without changing saved room records', async ({ browser }) => {
+  const f = await fixture(browser, { live: true, legacyLive: true });
+  try {
+    await f.open();
+    await expect(f.page.getByRole('button', { name: 'Về trực tiếp', exact: true })).toBeVisible();
+    await f.page.evaluate(() => window.fixture.emit(1, 18718));
+    await f.page.clock.runFor(40000);
+    expect(f.writes.some(write => Object.keys(write.changes || {}).some(path => path.includes('/playback') || path.includes('/queue')))).toBe(false);
   } finally { await f.context.close(); }
 });

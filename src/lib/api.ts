@@ -12,10 +12,10 @@ export interface SearchQuota {
   estimated: true;
 }
 
-async function getJson<T>(path: string): Promise<T> {
+async function getJson<T>(path: string, fresh = false): Promise<T> {
   if (!baseUrl) throw new Error('Chưa cấu hình VITE_API_BASE_URL');
   const headers=import.meta.env.VITE_DATA_BACKEND==='neon'?{Authorization:`Bearer ${await getFirebaseIdToken()}`} : undefined;
-  const response = await appCheckRequest(`${baseUrl}${path}`, {headers}, getFirebaseAppCheckToken);
+  const response = await appCheckRequest(`${baseUrl}${path}`, {headers, ...(fresh ? { cache: 'no-store' as const } : {})}, getFirebaseAppCheckToken);
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error((body as { error?: string }).error ?? 'Yêu cầu thất bại');
   return body as T;
@@ -46,9 +46,9 @@ export async function getSearchQuota(): Promise<SearchQuota | null> {
   return getJson<SearchQuota | null>('/api/quota').catch(() => null);
 }
 
-export async function getVideo(videoId: string): Promise<VideoItem> {
+export async function getVideo(videoId: string, fresh = false): Promise<VideoItem> {
   try {
-    return await getJson<VideoItem>(`/api/videos/${encodeURIComponent(videoId)}`);
+    return await getJson<VideoItem>(`/api/videos/${encodeURIComponent(videoId)}`, fresh);
   } catch {
     return fallbackVideoMetadata(videoId);
   }

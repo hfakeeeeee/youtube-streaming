@@ -8,6 +8,7 @@ export interface VideoItem {
   channel?: string;
   thumbnail: string;
   duration?: number;
+  liveStatus?: 'live' | 'upcoming' | 'ended';
 }
 
 export interface QueueItem extends VideoItem {
@@ -88,6 +89,7 @@ export interface PlaybackState {
   position: number;
   volume: number;
   playbackRate?: number;
+  liveMode?: 'edge' | 'dvr';
   updatedAt: number;
   revision: number;
   changedBy: string;

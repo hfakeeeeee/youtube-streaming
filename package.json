@@ -10,7 +10,7 @@
     "build": "tsc -b && vite build",
     "build:neon": "tsc -b && vite build --mode neon --outDir dist-neon",
     "lint": "eslint .",
-    "test": "tsx --test src/lib/youtube.test.ts src/lib/app-check-request.test.ts src/lib/player-resilience.test.ts",
+    "test": "tsx --test src/lib/youtube.test.ts src/lib/app-check-request.test.ts src/lib/player-resilience.test.ts src/lib/live-playback.test.ts",
     "test:player": "playwright test --config playwright.player.config.mjs",
     "test:migration": "node --test scripts/syncbox-data.test.mjs && tsx --test worker/test/*.test.ts scripts/cached-session.test.ts",
     "preview": "vite preview"
