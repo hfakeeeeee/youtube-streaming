@@ -31,7 +31,7 @@ export default function FirebaseConnectivity(){
     }catch{setCopyState('Trình duyệt chưa cho phép sao chép.');}
   }
   return <main className="firebase-connectivity">
-    <nav><Brand/><a href="#/">Về Syncbox</a></nav>
+    <nav><Brand/><a href="#/diagnostics/youtube">Chẩn đoán YouTube</a><a href="#/">Về Syncbox</a></nav>
     <h1>Kiểm tra kết nối Firebase</h1>
     <p className="fc-muted">Trang chẩn đoán ẩn. Các phép thử chạy trực tiếp từ trình duyệt và mạng bạn đang dùng, không đi qua máy chủ Neon.</p>
     <div className="fc-notice">Chỉ kiểm tra đường kết nối. Có phản hồi HTTP chưa chứng minh đăng nhập, cấp token, App Check hay đồng bộ realtime hoạt động. HTTP 401/403 cũng không đồng nghĩa đường truyền bị chặn.</div>

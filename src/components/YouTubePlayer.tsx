@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { tracePlayback } from '../lib/playback-trace';
 
 declare global {
   interface Window {
@@ -15,6 +16,7 @@ export interface PlayerHandle {
   duration: () => number;
   state: () => number;
   videoId: () => string;
+  loadedFraction: () => number;
   setVolume: (volume: number) => void;
   activate: () => void;
 }
@@ -29,6 +31,7 @@ interface Props {
   onPlaybackRates?: (rates: number[]) => void;
   onCued?: (videoId: string) => void;
   onPlaying?: (videoId: string) => void;
+  onState?: (state: number, videoId: string) => void;
   onEnded?: () => void;
   onError?: (code: number) => void;
   onAutoplayBlocked?: () => void;
@@ -95,31 +98,34 @@ function buildEmbedUrl(videoId: string | undefined, startSeconds: number, embedM
 }
 
 export const YouTubePlayer = forwardRef<PlayerHandle, Props>(function YouTubePlayer(
-  { videoId, startSeconds = 0, autoPlay = false, playbackRate = 1, embedMode = 'private', onReady, onCued, onPlaying, onEnded, onError, onAutoplayBlocked, onUnavailable, onPlaybackRates },
+  { videoId, startSeconds = 0, autoPlay = false, playbackRate = 1, embedMode = 'private', onReady, onCued, onPlaying, onState, onEnded, onError, onAutoplayBlocked, onUnavailable, onPlaybackRates },
   forwardedRef,
 ) {
   const mountRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<any>(null);
   const iframeId = useRef(`syncbox-youtube-${Math.random().toString(36).slice(2)}`).current;
-  const latestCallbacks = useRef({ onReady, onCued, onPlaying, onEnded, onError, onAutoplayBlocked, onUnavailable, onPlaybackRates });
+  const latestCallbacks = useRef({ onReady, onCued, onPlaying, onState, onEnded, onError, onAutoplayBlocked, onUnavailable, onPlaybackRates });
   const initialVideo = useRef({ videoId, startSeconds, embedMode });
   const latestStartSeconds = useRef(startSeconds);
   const latestPlaybackRate = useRef(playbackRate);
+  const playRequestedAt = useRef<number | undefined>(undefined);
   latestPlaybackRate.current = playbackRate;
   const [ready, setReady] = useState(false);
-  latestCallbacks.current = { onReady, onCued, onPlaying, onEnded, onError, onAutoplayBlocked, onUnavailable, onPlaybackRates };
+  latestCallbacks.current = { onReady, onCued, onPlaying, onState, onEnded, onError, onAutoplayBlocked, onUnavailable, onPlaybackRates };
   latestStartSeconds.current = startSeconds;
 
   useImperativeHandle(forwardedRef, () => ({
-    play: () => playerRef.current?.playVideo?.(),
+    play: () => { playRequestedAt.current ??= performance.now(); playerRef.current?.playVideo?.(); },
     pause: () => playerRef.current?.pauseVideo?.(),
     seek: (seconds) => playerRef.current?.seekTo?.(Math.max(0, seconds), true),
     currentTime: () => Number(playerRef.current?.getCurrentTime?.() ?? 0),
     duration: () => Number(playerRef.current?.getDuration?.() ?? 0),
     state: () => Number(playerRef.current?.getPlayerState?.() ?? -1),
     videoId: () => String(playerRef.current?.getVideoData?.()?.video_id ?? ''),
+    loadedFraction: () => Number(playerRef.current?.getVideoLoadedFraction?.() ?? 0),
     setVolume: (volume) => playerRef.current?.setVolume?.(Math.min(100, Math.max(0, volume))),
     activate: () => {
+      playRequestedAt.current ??= performance.now();
       playerRef.current?.unMute?.();
       playerRef.current?.playVideo?.();
     },
@@ -129,11 +135,13 @@ export const YouTubePlayer = forwardRef<PlayerHandle, Props>(function YouTubePla
     let disposed = false;
     let playerReady = false;
     let readyTimeout: number | undefined;
+    const startedAt = performance.now();
+    let bufferingAt: number | undefined;
+    let reportedPlaying = false;
     const mount = mountRef.current;
     if (!mount) return undefined;
 
-    // Start in the isolated privacy mode. Recovery may deliberately fall back
-    // to the standard embed when YouTube needs normal client identification.
+    tracePlayback('player_load', { mode: initialVideo.current.embedMode });
     const iframe = document.createElement('iframe');
     iframe.id = iframeId;
     iframe.title = 'YouTube video player';
@@ -149,14 +157,19 @@ export const YouTubePlayer = forwardRef<PlayerHandle, Props>(function YouTubePla
 
     loadApi().then((YT) => {
       if (disposed || !mountRef.current || playerRef.current) return;
+      tracePlayback('api_ready', { milliseconds: Math.round(performance.now() - startedAt) });
       readyTimeout = window.setTimeout(() => {
-        if (!disposed && !playerReady) latestCallbacks.current.onUnavailable?.('ready_timeout');
+        if (!disposed && !playerReady) {
+          tracePlayback('iframe_unavailable', { reason: 'ready_timeout' });
+          latestCallbacks.current.onUnavailable?.('ready_timeout');
+        }
       }, 25000);
       playerRef.current = new YT.Player(iframeId, {
         events: {
           onReady: () => {
             if (disposed) return;
             playerReady = true;
+            tracePlayback('iframe_ready', { milliseconds: Math.round(performance.now() - startedAt) });
             window.clearTimeout(readyTimeout);
             latestCallbacks.current.onPlaybackRates?.(playerRef.current?.getAvailablePlaybackRates?.() ?? [1]);
             setReady(true);
@@ -166,6 +179,21 @@ export const YouTubePlayer = forwardRef<PlayerHandle, Props>(function YouTubePla
             if (cuedId) latestCallbacks.current.onCued?.(cuedId);
           },
           onStateChange: (event: { data: number }) => {
+            if (disposed) return;
+            const currentId = String(playerRef.current?.getVideoData?.()?.video_id ?? '');
+            if (currentId !== initialVideo.current.videoId) return;
+            const now = performance.now();
+            tracePlayback('player_state', { state: event.data });
+            if (event.data === 3) bufferingAt ??= now;
+            else if (bufferingAt !== undefined) {
+              tracePlayback('buffering_end', { milliseconds: Math.round(now - bufferingAt) });
+              bufferingAt = undefined;
+            }
+            if (event.data === 1 && !reportedPlaying) {
+              reportedPlaying = true;
+              tracePlayback('first_playing', { milliseconds: Math.round(now - startedAt), playToPlayingMs: Math.round(now - (playRequestedAt.current ?? startedAt)) });
+            }
+            latestCallbacks.current.onState?.(event.data, currentId);
             // YouTube resets the rate when loading/cueing another video.
             if (event.data === YT.PlayerState.CUED || event.data === YT.PlayerState.PLAYING) {
               latestCallbacks.current.onPlaybackRates?.(playerRef.current?.getAvailablePlaybackRates?.() ?? [1]);
@@ -183,16 +211,27 @@ export const YouTubePlayer = forwardRef<PlayerHandle, Props>(function YouTubePla
             }
             if (event.data === YT.PlayerState.ENDED) latestCallbacks.current.onEnded?.();
           },
-          onError: (event: { data: number }) => latestCallbacks.current.onError?.(Number(event.data)),
-          onAutoplayBlocked: () => latestCallbacks.current.onAutoplayBlocked?.(),
+          onError: (event: { data: number }) => {
+            if (disposed) return;
+            tracePlayback('player_error', { code: Number(event.data) });
+            latestCallbacks.current.onError?.(Number(event.data));
+          },
+          onAutoplayBlocked: () => {
+            if (disposed) return;
+            tracePlayback('autoplay_blocked');
+            latestCallbacks.current.onAutoplayBlocked?.();
+          },
         },
       });
     }).catch((error) => {
       if (disposed) return;
+      tracePlayback('api_failure', { reason: error instanceof Error ? error.message : 'api_error' });
       latestCallbacks.current.onUnavailable?.(error instanceof Error && error.message === 'api_timeout' ? 'api_timeout' : 'api_error');
     });
     return () => {
       disposed = true;
+      tracePlayback('player_dispose');
+      if (bufferingAt !== undefined) tracePlayback('buffering_interrupted', { milliseconds: Math.round(performance.now() - bufferingAt) });
       window.clearTimeout(readyTimeout);
       playerRef.current?.destroy?.();
       playerRef.current = null;
@@ -202,6 +241,7 @@ export const YouTubePlayer = forwardRef<PlayerHandle, Props>(function YouTubePla
 
   useEffect(() => {
     if (!ready || !videoId) return;
+    if (autoPlay) playRequestedAt.current ??= performance.now();
     const loadedId = playerRef.current?.getVideoData?.()?.video_id;
     if (loadedId !== videoId) {
       const nextStart = latestStartSeconds.current;

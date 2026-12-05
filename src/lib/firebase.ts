@@ -13,6 +13,7 @@ import {
   type Unsubscribe,
 } from 'firebase/database';
 import type { ActivityLogItem, ActivityType, BanRecord, ChatMessage, LoopMode, Member, PlaybackDiagnostic, PlaybackState, PublicRoom, QueueHistoryItem, QueueItem, QueuePlaybackIssue, Role, RoomMeta, VideoItem, VoicePresence } from '../types';
+import { canStartQueuedPlayback } from './playback-start';
 
 export {database,ensureUser,firebaseConfigured,getFirebaseAppCheckToken,getFirebaseIdToken} from './identity';
 import {database,ensureUser} from './identity';
@@ -243,6 +244,25 @@ export async function writePlayback(
     revision: Date.now(),
     changedBy: uid,
   });
+}
+
+export async function startQueuedPlayback(roomId: string, uid: string, expected: PlaybackState): Promise<boolean> {
+  if (!expected.video) return false;
+  const condition = { revision: expected.revision, videoId: expected.video.id };
+  const patch = { status: 'playing' as const, position: 0, updatedAt: serverTimestamp(), revision: Date.now(), changedBy: uid };
+  if (import.meta.env.VITE_DATA_BACKEND === 'neon') {
+    const { neonRequest } = await import('./neon-session');
+    const result = await neonRequest<{ committed: boolean }>('/api/data', {
+      changes: { [`rooms/${roomId}/playback`]: { ...expected, ...patch } },
+      startPlayback: condition,
+    });
+    return result.committed;
+  }
+  const { db } = requireFirebase();
+  const result = await runTransaction(ref(db, `rooms/${roomId}/playback`), current =>
+    canStartQueuedPlayback(current, condition) ? { ...current, ...patch } : undefined,
+  );
+  return result.committed;
 }
 
 export function clearQueue(roomId: string): Promise<void> {

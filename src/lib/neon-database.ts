@@ -1,4 +1,5 @@
 import { ensureNeonSession, neonRequest } from './neon-session';
+import { tracePlayback } from './playback-trace';
 type Unsubscribe = () => void;
 type Listener = (snapshot: DataSnapshot) => void;
 interface Reference {
@@ -73,6 +74,7 @@ async function connect(stream: Stream) {
     const socket = new WebSocket(url, ['syncbox.v1', 'session.' + session.token]);
     stream.socket = socket;
     socket.onopen = () => {
+      tracePlayback('room_socket_open');
       if (stream.disposed) {
         socket.close();
         return;
@@ -95,6 +97,7 @@ async function connect(stream: Stream) {
         return;
       }
       if (message.type === 'ready') {
+        tracePlayback('room_socket_ready', { milliseconds: Date.now() - stream.sentAt });
         currentOffset = Number(message.serverTime) - (stream.sentAt + Date.now()) / 2;
         for (const listener of offsetListeners) listener(new DataSnapshot(currentOffset));
       } else if (typeof message.path === 'string') deliver(stream, message.path, message);
@@ -103,6 +106,7 @@ async function connect(stream: Stream) {
       /* close schedules reconnect; no mutations are replayed. */
     };
     socket.onclose = (event) => {
+      tracePlayback('room_socket_closed', { code: event.code });
       clearInterval(stream.heartbeat);
       if (stream.socket === socket) stream.socket = null;
       notifyConnection();

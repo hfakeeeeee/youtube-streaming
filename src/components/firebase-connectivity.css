@@ -1,5 +1,5 @@
 .firebase-connectivity{max-width:1000px;margin:0 auto;padding:32px 24px 60px;color:var(--text)}
-.firebase-connectivity nav{display:flex;justify-content:space-between;align-items:center;gap:20px;margin-bottom:40px}
+.firebase-connectivity nav{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:20px;margin-bottom:40px}
 .firebase-connectivity h1{font-size:28px;margin:0 0 12px}.firebase-connectivity p{line-height:1.6}
 .fc-muted,.fc-row p,.fc-row code{color:var(--muted)}.fc-notice{padding:16px;border:1px solid var(--line-strong);border-radius:12px;line-height:1.6;background:var(--surface)}
 .fc-actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:24px 0 12px}.fc-actions button{min-height:44px;padding:10px 16px;border:1px solid var(--line-strong);border-radius:10px;cursor:pointer}.fc-actions button:disabled{opacity:.55;cursor:default}.fc-actions label{display:flex;gap:8px;align-items:center;line-height:1.5}

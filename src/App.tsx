@@ -1,5 +1,7 @@
 import { FormEvent, Fragment, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { roomFailure } from './lib/room-errors';
+import { PlayerResilience, readEmbedPreference, EMBED_PREFERENCE_KEY } from './lib/player-resilience';
+import { tracePlayback, playbackReport } from './lib/playback-trace';
 import {
   AudioWaveform,
   ArrowDown,
@@ -98,6 +100,7 @@ import {
   updateVoiceMuted,
   updateVoiceForcedMuted,
   writePlayback,
+  startQueuedPlayback,
 } from './lib/firebase';
 import { VoiceClient, type VoiceConnectionState } from './lib/voice';
 import { formatDuration } from './lib/youtube';
@@ -133,12 +136,12 @@ interface RecentRoom {
 
 const RECENT_ROOMS_KEY = 'syncbox:recent-rooms';
 const NOTIFICATIONS_KEY = 'syncbox:browser-notifications';
-const YOUTUBE_EMBED_MODE_KEY = 'syncbox:youtube-embed-mode';
+
 
 type PlayerEmbedMode = 'private' | 'standard';
 
 function loadPreferredEmbedMode(): PlayerEmbedMode {
-  return sessionStorage.getItem(YOUTUBE_EMBED_MODE_KEY) === 'standard' ? 'standard' : 'private';
+  return readEmbedPreference(sessionStorage);
 }
 
 function loadRecentRooms(): RecentRoom[] {
@@ -158,6 +161,7 @@ function saveRecentRoom(roomId: string, name: string, role: Role): RecentRoom[] 
 }
 
 function routeFromHash() {
+  if(window.location.hash==='#/diagnostics/youtube')return {page:'youtube-diagnostics' as const};
   if(window.location.hash==='#/diagnostics/firebase')return {page:'firebase-diagnostics' as const};
   const match = window.location.hash.match(/^#\/room\/([A-Z0-9]+)/i);
   return match ? { page: 'room' as const, roomId: match[1].toUpperCase() } : { page: 'home' as const };
@@ -203,9 +207,11 @@ function CreatorLinks({ compact = false }: { compact?: boolean }) {
   );
 }
 
+const YouTubeDiagnostics=lazy(()=>import('./components/YouTubeDiagnostics'));
 const FirebaseConnectivity=lazy(()=>import('./components/FirebaseConnectivity'));
 export default function App() {
   const route = useHashRoute();
+  if(route.page==='youtube-diagnostics')return <Suspense fallback={<p role="status">Đang mở chẩn đoán…</p>}><YouTubeDiagnostics/></Suspense>;
   if(route.page==='firebase-diagnostics')return <Suspense fallback={<p role="status">Đang mở chẩn đoán…</p>}><FirebaseConnectivity/></Suspense>;
   return route.page === 'room' ? <RoomPage roomId={route.roomId} /> : <HomePage />;
 }
@@ -528,13 +534,15 @@ function RoomPage({ roomId }: { roomId: string }) {
     mode: loadPreferredEmbedMode() as PlayerEmbedMode,
     modeAttempts: 0,
   });
-  const playerHealth = useRef({ videoId: '', state: -1, stateSince: Date.now(), lastPosition: 0, lastProgressAt: Date.now() });
+  const resilience = useRef(new PlayerResilience(performance.now()));
+  const lastPlaybackCommand = useRef('');
+  const startupClaim = useRef('');
+  const startupRetryAt = useRef(0);
+  const attemptMeasurement = useRef({ at: performance.now(), reported: false });
+  const lastBufferDiagnostic = useRef(-Infinity);
   const diagnosticClientId = useRef(playbackClientId()).current;
   const nonRetryablePlayerVideo = useRef('');
   const playerFailureTimer = useRef<number | undefined>(undefined);
-  const skippedFailedVideo = useRef('');
-  const reportedPlayerFailure = useRef('');
-  const playbackStartedAt = useRef({ videoId: '', at: performance.now() });
   const reportedPlaybackSuccess = useRef('');
   const undoTimer = useRef<number | undefined>(undefined);
   const voiceClientRef = useRef<VoiceClient | null>(null);
@@ -544,8 +552,8 @@ function RoomPage({ roomId }: { roomId: string }) {
   const joinVoiceRef = useRef<() => Promise<void>>(async () => undefined);
   const skipRef = useRef<(mode?: LoopMode, activityText?: string, preserveCurrent?: boolean) => Promise<void>>(async () => undefined);
   const reportPlaybackDiagnosticRef = useRef<(event: PlaybackDiagnostic['event'], playerState: number, extra?: { startupMs?: number; errorCode?: number }) => void>(() => undefined);
-  const recoverPlayerRef = useRef<(message: string, playerState: number, event?: PlaybackDiagnostic['event'], strategy?: 'retry_current' | 'try_standard') => void>(() => undefined);
-  const markCurrentPlaybackIssueRef = useRef<(status: 'retrying' | 'failed', message: string, code?: number) => void>(() => undefined);
+  const recoverPlayerRef = useRef<(message: string, playerState: number, event?: PlaybackDiagnostic['event']) => void>(() => undefined);
+  const handlePlayerPlayingRef = useRef<(videoId: string) => void>(() => undefined);
   const databaseWasDisconnected = useRef(false);
   const messagesRef = useRef<HTMLDivElement>(null);
   const shouldAutoScrollChat = useRef(true);
@@ -875,69 +883,45 @@ function RoomPage({ roomId }: { roomId: string }) {
   }
 
   reportPlaybackDiagnosticRef.current = reportPlaybackDiagnostic;
-  markCurrentPlaybackIssueRef.current = markCurrentPlaybackIssue;
 
   function recoverLocalPlayer(
     message: string,
     playerState: number,
     event: PlaybackDiagnostic['event'] = 'stalled',
-    strategy: 'retry_current' | 'try_standard' = 'retry_current',
   ) {
     const videoId = playback.video?.id;
-    if (!videoId || nonRetryablePlayerVideo.current === videoId) return;
-    const recovery = playerRecovery.current;
-    if (recovery.videoId !== videoId) {
-      playerRecovery.current = { videoId, attempts: 0, lastAttemptAt: 0, mode: playerEmbedMode, modeAttempts: 0 };
+    if (!videoId || nonRetryablePlayerVideo.current === videoId || needsActivationRef.current) return;
+    const guard = resilience.current;
+    const delay = guard.retry(playerEmbedMode, performance.now());
+    if (delay === null) {
+      if (guard.exhausted) {
+        setPlayerRecoveryMessage('');
+        setPlayerIssue('Player trên thiết bị này chưa thể phát. Bạn có thể thử lại hoặc chọn chế độ khác; bài của phòng được giữ nguyên.');
+      }
+      return;
     }
-    const current = playerRecovery.current;
-    if (current.mode !== playerEmbedMode) {
-      current.mode = playerEmbedMode;
-      current.modeAttempts = 0;
-    }
-    const now = Date.now();
-    if (now - current.lastAttemptAt < 5000) return;
-    current.lastAttemptAt = now;
-    current.attempts += 1;
-    current.modeAttempts += 1;
-    setNeedsActivation(false);
+    playerRecovery.current.attempts += 1;
+    playerRecovery.current.lastAttemptAt = Date.now();
     setPlayerRecoveryMessage(message);
     setPlayerIssue('');
     reportPlaybackDiagnostic(event, playerState);
-    markCurrentPlaybackIssue('retrying', message);
-
-    const apiFailure = event === 'api_error' || event === 'api_timeout';
-    if (apiFailure && current.modeAttempts <= 2) {
-      // Both embed modes use the same IFrame API script. Retry the script and
-      // keep the current host instead of switching domains without benefit.
-      setPlayerAttempt((attempt) => attempt + 1);
-      return;
-    }
-    if (playerEmbedMode === 'private' && strategy === 'try_standard') {
-      reportPlaybackDiagnostic('fallback', playerState);
-      current.mode = 'standard';
-      current.modeAttempts = 0;
-      setPlayerEmbedMode('standard');
-      return;
-    }
-    if (playerEmbedMode === 'private') {
-      // If the privacy-enhanced host cannot make progress, try the standard
-      // host next instead of restarting the same slow request from zero.
-      reportPlaybackDiagnostic('fallback', playerState);
-      current.mode = 'standard';
-      current.modeAttempts = 0;
-      setPlayerEmbedMode('standard');
-      return;
-    }
-    if (playerEmbedMode === 'standard' && current.modeAttempts === 1) {
-      // A slow corporate proxy gets one fresh standard iframe, but no loop.
-      setPlayerAttempt((attempt) => attempt + 1);
-      return;
-    }
-    const finalMessage = 'Player cục bộ chưa thể phát sau khi tự khôi phục. Bài hát của phòng vẫn được giữ nguyên; hãy bấm tải lại player.';
-    setPlayerRecoveryMessage('');
-    setPlayerIssue(finalMessage);
-    markCurrentPlaybackIssue('failed', finalMessage);
-    reportPlaybackDiagnostic('error', playerState);
+    tracePlayback('recovery_scheduled', { reason: event, mode: playerEmbedMode, delay });
+    const progressAtSchedule = guard.lastProgressAt;
+    window.clearTimeout(playerFailureTimer.current);
+    playerFailureTimer.current = window.setTimeout(() => {
+      if (guard.lastProgressAt > progressAtSchedule) {
+        setPlayerRecoveryMessage('');
+        tracePlayback('recovery_cancelled', { reason: 'progress' });
+        return;
+      }
+      // Standard is an explicit compatibility choice. It may return to privacy
+      // after failure; a slow privacy player never automatically changes host.
+      if (playerEmbedMode === 'standard' && event !== 'api_error' && event !== 'api_timeout') {
+        sessionStorage.removeItem(EMBED_PREFERENCE_KEY);
+        setPlayerEmbedMode('private');
+        reportPlaybackDiagnosticRef.current('fallback', playerState);
+      } else setPlayerAttempt(attempt => attempt + 1);
+    }, delay);
   }
 
   recoverPlayerRef.current = recoverLocalPlayer;
@@ -1159,22 +1143,35 @@ function RoomPage({ roomId }: { roomId: string }) {
   const conformPlayer = useCallback(() => {
     const player = playerRef.current;
     if (!player || !playback.video) return;
-    const expected = expectedPosition(playback, serverOffset);
-    const actual = player.currentTime();
     player.setVolume(localVolume);
-    // The client that selected the track is deliberately pre-rolling its local
-    // iframe while Firebase remains paused at zero. Do not pause that pre-roll.
-    if (playback.status === 'paused' && playback.reason === 'queue' && canControlPlayback) return;
-    if (playback.status === 'playing') {
-      if (Math.abs(actual - expected) > 1.5) player.seek(expected);
-      player.play();
-    } else {
-      // Pause before correcting the timestamp so the iframe cannot advance
-      // while seekTo is being processed asynchronously.
-      player.pause();
-      if (Math.abs(actual - expected) > 0.25) player.seek(expected);
+    if (player.videoId() !== playback.video.id) return;
+    const expected = expectedPosition(playback, serverOffset);
+    const key = `${playback.video.id}:${playback.revision}:${playback.status}`;
+    const previousCommand = lastPlaybackCommand.current;
+    // Explicit room commands remain distinct from periodic drift correction.
+    if (!lastPlaybackCommand.current) lastPlaybackCommand.current = key;
+    if (playback.reason !== 'queue' && lastPlaybackCommand.current !== key && !needsActivationRef.current) {
+      if (Math.abs(player.currentTime() - expected) > 0.25) {
+        player.seek(expected);
+        tracePlayback('seek', { reason: playback.reason || 'control', target: expected });
+      }
+      lastPlaybackCommand.current = key;
+      resilience.current.deferSync(performance.now());
     }
-  }, [canControlPlayback, localVolume, playback, serverOffset]);
+    if (playback.status === 'paused' && playback.reason === 'queue') {
+      if (isPlaybackCoordinator && previousCommand && previousCommand !== key) {
+        player.seek(0);
+        tracePlayback('seek', { reason: 'queue', target: 0 });
+      }
+      lastPlaybackCommand.current = key;
+      if (isPlaybackCoordinator && !needsActivationRef.current && player.state() !== 1 && player.state() !== 3) player.play();
+      if (!isPlaybackCoordinator && player.state() === 1) player.pause();
+      return;
+    }
+    if (playback.status === 'playing') {
+      if (!needsActivationRef.current && player.state() !== 1 && player.state() !== 3) player.play();
+    } else player.pause();
+  }, [isPlaybackCoordinator, localVolume, playback, serverOffset]);
 
   useEffect(() => {
     if (connected === false) {
@@ -1183,87 +1180,33 @@ function RoomPage({ roomId }: { roomId: string }) {
     }
     if (connected === true && databaseWasDisconnected.current) {
       databaseWasDisconnected.current = false;
+      resilience.current.deferSync(performance.now());
+      tracePlayback('room_reconnected');
       showNotice('Đã kết nối lại phòng và đồng bộ trạng thái.');
       conformPlayer();
     }
   }, [connected, conformPlayer]);
 
   useEffect(() => {
+    const videoId = playback.video?.id;
+    window.clearTimeout(playerFailureTimer.current);
     setNeedsActivation(false);
-    if (!playback.video) return;
-    if (playerRecovery.current.videoId !== playback.video.id) {
-      playerRecovery.current = {
-        videoId: playback.video.id,
-        attempts: 0,
-        lastAttemptAt: 0,
-        mode: playerEmbedMode,
-        modeAttempts: 0,
-      };
-      playerHealth.current = { videoId: playback.video.id, state: -1, stateSince: Date.now(), lastPosition: 0, lastProgressAt: Date.now() };
-      playbackStartedAt.current = { videoId: playback.video.id, at: performance.now() };
-      reportedPlaybackSuccess.current = '';
-      setPlayerRecoveryMessage('');
-      setPlayerIssue('');
-      nonRetryablePlayerVideo.current = '';
-      skippedFailedVideo.current = '';
-      reportedPlayerFailure.current = '';
-      window.clearTimeout(playerFailureTimer.current);
+    needsActivationRef.current = false;
+    setPlayerIssue('');
+    setPlayerRecoveryMessage('');
+    nonRetryablePlayerVideo.current = '';
+    if (playerRecovery.current.videoId !== videoId) {
+      resilience.current = new PlayerResilience(performance.now());
+      playerRecovery.current = { videoId: videoId || '', attempts: 0, lastAttemptAt: 0, mode: playerEmbedMode, modeAttempts: 0 };
     }
-
-    const shouldStartQueue = playback.status === 'paused' && playback.reason === 'queue' && canControlPlayback;
-    if (shouldStartQueue) pendingQueueStart.current = playback.video.id;
-    let attempts = 0;
-    const retry = () => {
-      if (!shouldStartQueue) return;
-      const player = playerRef.current;
-      if (!player || player.videoId() !== playback.video?.id) return;
-      attempts += 1;
-      player.seek(0);
-      player.play();
-      if (attempts >= 3) {
-        setNeedsActivation(true);
-        window.clearInterval(retryTimer);
-      }
-    };
-    const firstRetry = window.setTimeout(retry, 700);
-    const retryTimer = window.setInterval(retry, 1800);
-    const recoveryDelay = playerEmbedMode === 'private' ? 30000 : 35000;
-    const issueTimer = window.setTimeout(() => {
-      const player = playerRef.current;
-      const state = player?.state() ?? -1;
-      const correctVideo = Boolean(player && player.videoId() === playback.video?.id);
-      if (correctVideo && state === 3) {
-        const message = 'Video bị kẹt ở trạng thái buffering. Đang tự khôi phục player cục bộ…';
-        reportPlaybackDiagnosticRef.current('buffering', state);
-        recoverPlayerRef.current(message, state, 'stalled');
-        return;
-      }
-      const waitingForGesture = needsActivationRef.current && (state === 2 || state === 5);
-      const waitingForCoordinator = playback.status === 'paused' && playback.reason === 'queue' && !canControlPlayback && state === 5;
-      const intentionallyPaused = playback.status === 'paused' && playback.reason !== 'queue' && state === 2;
-      const healthyState = state === 1 || waitingForGesture || waitingForCoordinator || intentionallyPaused;
-      const healthy = correctVideo && healthyState;
-      if (!healthy && (playback.status === 'playing' || playback.reason === 'queue')) {
-        const videoId = playback.video?.id ?? '';
-        if (nonRetryablePlayerVideo.current === videoId) {
-          if (isPlaybackCoordinator && skippedFailedVideo.current !== videoId) {
-            skippedFailedVideo.current = videoId;
-            playerFailureTimer.current = window.setTimeout(() => {
-              void skipRef.current('off', `tự bỏ qua “${playback.video?.title ?? 'video'}” vì YouTube từ chối phát`, true);
-            }, 3500);
-          }
-          return;
-        }
-        const stateLabel = state === 5 ? 'đã tải nhưng chưa phát' : state === 2 ? 'đang dừng ngoài ý muốn' : 'chưa phản hồi';
-        recoverPlayerRef.current(`Player ${stateLabel}. Đang tự khôi phục trên thiết bị này…`, state, 'stalled');
-      }
-    }, recoveryDelay);
-    return () => {
-      window.clearTimeout(firstRetry);
-      window.clearInterval(retryTimer);
-      window.clearTimeout(issueTimer);
-    };
-  }, [canControlPlayback, isPlaybackCoordinator, playback.reason, playback.revision, playback.status, playback.video, playerAttempt, playerEmbedMode]);
+    resilience.current.beginAttempt(performance.now());
+    attemptMeasurement.current = { at: performance.now(), reported: false };
+    reportedPlaybackSuccess.current = '';
+    lastPlaybackCommand.current = '';
+    startupClaim.current = '';
+    startupRetryAt.current = 0;
+    return () => window.clearTimeout(playerFailureTimer.current);
+  }, [playback.video?.id, playerAttempt, playerEmbedMode]);
 
   useEffect(() => {
     conformPlayer();
@@ -1272,51 +1215,41 @@ function RoomPage({ roomId }: { roomId: string }) {
   }, [conformPlayer]);
 
   useEffect(() => {
-    if (!playback.video || playback.status !== 'playing') return undefined;
-    const videoId = playback.video.id;
-    playerHealth.current = { videoId, state: -1, stateSince: Date.now(), lastPosition: 0, lastProgressAt: Date.now() };
+    if (!playback.video || (playback.status !== 'playing' && playback.reason !== 'queue')) return;
+    if (playback.status === 'paused' && !isPlaybackCoordinator) return;
     const inspect = () => {
       const player = playerRef.current;
-      const now = Date.now();
+      const now = performance.now();
       const state = player?.state() ?? -1;
-      const position = player?.currentTime() ?? 0;
-      const correctVideo = player?.videoId() === videoId;
-      const health = playerHealth.current;
-      if (health.videoId !== videoId || health.state !== state) {
-        playerHealth.current = { videoId, state, stateSince: now, lastPosition: position, lastProgressAt: now };
-        return;
+      const guard = resilience.current;
+      guard.observe({ state, position: player?.currentTime() ?? 0, loaded: player?.loadedFraction() ?? 0 }, now);
+      if (needsActivationRef.current || guard.exhausted || nonRetryablePlayerVideo.current === playback.video?.id) return;
+      if (state === 1 && player?.videoId() === playback.video?.id) {
+        // Retry a failed conditional start request without requiring a second
+        // PLAYING event. Only the elected coordinator can claim this revision.
+        if (playback.status === 'paused' && now >= startupRetryAt.current && playback.video) handlePlayerPlayingRef.current(playback.video.id);
+        if (now - guard.lastProgressAt < 30000) return;
       }
-      if (position > health.lastPosition + 0.4) {
-        health.lastPosition = position;
-        health.lastProgressAt = now;
-      }
-      const stuckFor = now - health.stateSince;
-      if (!correctVideo && stuckFor >= 20000) {
-        recoverPlayerRef.current('Player đang giữ sai video. Đang đồng bộ và tải lại cục bộ…', state, 'stalled');
-        return;
-      }
-      if ((state === -1 || state === 3 || state === 5) && stuckFor >= 30000 && now - health.lastProgressAt >= 30000) {
-        recoverPlayerRef.current('Player không tiến triển sau 30 giây. Đang tự tải lại cục bộ…', state, 'stalled');
-        return;
-      }
-      if (state === 2 && !needsActivationRef.current && stuckFor >= 20000) {
-        player?.play();
-        if (stuckFor >= 30000) recoverPlayerRef.current('Player bị pause ngoài ý muốn. Đang tự tải lại cục bộ…', state, 'stalled');
-      }
+      if (now - guard.lastProgressAt < 30000 || now - guard.stateSince < 30000) return;
+      recoverPlayerRef.current('Player chưa tiến triển sau 30 giây. Đang thử lại trên thiết bị này…', state, 'stalled');
     };
     const timer = window.setInterval(inspect, 4000);
     return () => window.clearInterval(timer);
-  }, [playback.status, playback.video]);
+  }, [isPlaybackCoordinator, playback.reason, playback.status, playback.video]);
 
   useEffect(() => {
+    let resumeTimer: number | undefined;
     const recoverPlayback = () => {
       if (document.visibilityState !== 'visible') return;
+      resilience.current.deferSync(performance.now());
+      tracePlayback('visibility_resume');
       conformPlayer();
-      window.setTimeout(() => {
+      window.clearTimeout(resumeTimer);
+      resumeTimer = window.setTimeout(() => {
         if (playback.status !== 'playing' || !playback.video) return;
         const player = playerRef.current;
         const state = player?.state() ?? -1;
-        if (player?.videoId() !== playback.video.id || (state !== 1 && state !== 3 && !needsActivationRef.current)) {
+        if (player?.videoId() === playback.video.id && state !== 1 && state !== 3 && !needsActivationRef.current) {
           player?.play();
         }
       }, 750);
@@ -1325,6 +1258,7 @@ function RoomPage({ roomId }: { roomId: string }) {
     window.addEventListener('pageshow', recoverPlayback);
     window.addEventListener('online', recoverPlayback);
     return () => {
+      window.clearTimeout(resumeTimer);
       document.removeEventListener('visibilitychange', recoverPlayback);
       window.removeEventListener('pageshow', recoverPlayback);
       window.removeEventListener('online', recoverPlayback);
@@ -1358,7 +1292,15 @@ function RoomPage({ roomId }: { roomId: string }) {
       const player = playerRef.current;
       if (!player) return;
       const expected = expectedPosition(playback, serverOffset);
-      if (Math.abs(player.currentTime() - expected) > 2.5) player.seek(expected);
+      const now = performance.now();
+      const guard = resilience.current;
+      guard.observe({ state: player.state(), position: player.currentTime(), loaded: player.loadedFraction() }, now);
+      const drift = expected - player.currentTime();
+      tracePlayback('sample', { state: player.state(), position: player.currentTime(), loadedFraction: player.loadedFraction(), drift, connected: connected === true });
+      if (player.videoId() === playback.video.id && guard.shouldCorrect(drift, now, needsActivationRef.current || Boolean(playerIssue))) {
+        player.seek(expected);
+        tracePlayback('seek', { reason: 'drift', target: expected, drift });
+      }
 
       if (!isOwner || !meta?.sponsorBlockEnabled) return;
       const current = player.currentTime();
@@ -1370,7 +1312,7 @@ function RoomPage({ roomId }: { roomId: string }) {
       void writePlayback(roomId, uid, { position: match.segment[1], status: 'playing', reason: 'sponsorblock' });
     }, 500);
     return () => window.clearInterval(timer);
-  }, [isOwner, meta?.sponsorBlockEnabled, playback, roomId, segments, serverOffset, uid]);
+  }, [connected, isOwner, meta?.sponsorBlockEnabled, playback, playerIssue, roomId, segments, serverOffset, uid]);
 
   async function addToQueue(videos: VideoItem[]) {
     if (!me) return;
@@ -1625,46 +1567,57 @@ function RoomPage({ roomId }: { roomId: string }) {
       playback.video?.id !== videoId
       || playback.status !== 'paused'
       || playback.reason !== 'queue'
-      || !canControlPlayback
+      || !isPlaybackCoordinator
+      || needsActivationRef.current
     ) return;
     pendingQueueStart.current = videoId;
     // Start only this local iframe first. The shared room clock must remain
     // paused until YouTube confirms that media is actually playing.
-    playerRef.current?.seek(0);
     playerRef.current?.play();
-  }, [canControlPlayback, playback.reason, playback.status, playback.video?.id]);
+  }, [isPlaybackCoordinator, playback.reason, playback.status, playback.video?.id]);
 
   const handlePlayerPlaying = useCallback((videoId: string) => {
     if (playback.video?.id !== videoId) return;
     const recovered = playerRecovery.current.videoId === videoId && playerRecovery.current.attempts > 0;
-    playerRecovery.current = { videoId, attempts: 0, lastAttemptAt: 0, mode: playerEmbedMode, modeAttempts: 0 };
+    // Retry budgets reset only after sustained progress, never on a brief PLAYING event.
     nonRetryablePlayerVideo.current = '';
-    skippedFailedVideo.current = '';
-    reportedPlayerFailure.current = '';
     window.clearTimeout(playerFailureTimer.current);
     setNeedsActivation(false);
     setPlayerRecoveryMessage('');
     setPlayerIssue('');
-    sessionStorage.setItem(YOUTUBE_EMBED_MODE_KEY, playerEmbedMode);
+
     const successKey = `${videoId}:${playback.revision}`;
     if (reportedPlaybackSuccess.current !== successKey) {
       reportedPlaybackSuccess.current = successKey;
-      const startedAt = playbackStartedAt.current.videoId === videoId ? playbackStartedAt.current.at : performance.now();
-      reportPlaybackDiagnosticRef.current('playing', 1, { startupMs: Math.min(300000, Math.max(0, Math.round(performance.now() - startedAt))) });
-      if (recovered) reportPlaybackDiagnosticRef.current('recovered', 1);
+      const measurement = attemptMeasurement.current;
+      const extra = measurement.reported ? {} : { startupMs: Math.min(300000, Math.max(0, Math.round(performance.now() - measurement.at))) };
+      measurement.reported = true;
+      reportPlaybackDiagnosticRef.current('playing', 1, extra);
+      if (recovered) {
+        reportPlaybackDiagnosticRef.current('recovered', 1);
+        playerRecovery.current.attempts = 0;
+      }
       if (isPlaybackCoordinator) {
         const current = queue.find((item) => item.id === videoId);
         if (current?.playbackIssue) void updateQueuePlaybackIssue(roomId, current.queueId, null).catch(() => undefined);
       }
     }
-    if (playback.status !== 'paused' || playback.reason !== 'queue' || !canControlPlayback) return;
+    if (playback.status !== 'paused' || playback.reason !== 'queue' || !isPlaybackCoordinator) return;
+    const claim = `${videoId}:${playback.revision}`;
+    if (startupClaim.current === claim) return;
+    startupClaim.current = claim;
     pendingQueueStart.current = null;
     // Rebase at zero at the moment playback truly starts. CUED only means the
     // metadata is ready and may still be followed by several seconds of buffer.
-    void writePlayback(roomId, uid, { status: 'playing', position: 0, reason: 'queue' }).catch((cause) => {
+    void startQueuedPlayback(roomId, uid, playback).catch((cause) => {
+      if (startupClaim.current !== claim) return;
+      startupClaim.current = '';
+      startupRetryAt.current = performance.now() + 5000;
       showNotice(cause instanceof Error ? cause.message : 'Không thể bắt đầu video.', 'error');
     });
-  }, [canControlPlayback, isPlaybackCoordinator, playback.reason, playback.revision, playback.status, playback.video?.id, playerEmbedMode, queue, roomId, uid]);
+  }, [isPlaybackCoordinator, playback, queue, roomId, uid]);
+
+  handlePlayerPlayingRef.current = handlePlayerPlaying;
 
   function handlePlayerEnded() {
     if (!isPlaybackCoordinator || handledEndedRevision.current === playback.revision) return;
@@ -1674,8 +1627,9 @@ function RoomPage({ roomId }: { roomId: string }) {
     });
   }
 
-  function retryPlayer() {
-    const nextMode: PlayerEmbedMode = playerEmbedMode === 'private' ? 'standard' : 'private';
+  function retryPlayer(nextMode: PlayerEmbedMode = playerEmbedMode) {
+    resilience.current.resetRetries();
+    sessionStorage.setItem(EMBED_PREFERENCE_KEY, JSON.stringify({ mode: nextMode, expiresAt: Date.now() + 30 * 60 * 1000 }));
     if (playback.video) {
       playerRecovery.current = {
         videoId: playback.video.id,
@@ -1687,12 +1641,10 @@ function RoomPage({ roomId }: { roomId: string }) {
       nonRetryablePlayerVideo.current = '';
     }
     setPlayerEmbedMode(nextMode);
-    setPlayerRecoveryMessage('Đang tải lại player bằng kết nối YouTube khác…');
+    setPlayerRecoveryMessage(nextMode === playerEmbedMode ? 'Đang thử lại player trên thiết bị này…' : 'Đang thử chế độ phát đã chọn…');
     setPlayerIssue('');
     setNeedsActivation(false);
-    skippedFailedVideo.current = '';
-    reportedPlayerFailure.current = '';
-    markCurrentPlaybackIssue('retrying', 'Đang tải lại player theo yêu cầu của Host.');
+    tracePlayback('manual_retry', { mode: nextMode });
     window.clearTimeout(playerFailureTimer.current);
     if (playback.status === 'paused' && playback.reason === 'queue' && playback.video) {
       pendingQueueStart.current = playback.video.id;
@@ -1705,9 +1657,9 @@ function RoomPage({ roomId }: { roomId: string }) {
     const messages = {
       api_error: 'Không tải được YouTube IFrame API. Đang thử lại kết nối player…',
       api_timeout: 'YouTube IFrame API phản hồi quá lâu. Đang thử tải lại…',
-      ready_timeout: 'Iframe YouTube không báo sẵn sàng. Đang đổi player cục bộ…',
+      ready_timeout: 'Iframe YouTube chưa báo sẵn sàng. Đang thử lại cùng chế độ…',
     } as const;
-    recoverPlayerRef.current(messages[reason], state, reason, reason === 'ready_timeout' ? 'try_standard' : 'retry_current');
+    recoverPlayerRef.current(messages[reason], state, reason);
   }
 
   function handlePlayerError(code: number) {
@@ -1718,34 +1670,14 @@ function RoomPage({ roomId }: { roomId: string }) {
     window.clearTimeout(playerFailureTimer.current);
     if (failure.retryable) {
       const state = playerRef.current?.state() ?? -1;
-      const needsStandardIdentity = code === 5 || code === 153;
-      if (playerEmbedMode === 'private' && needsStandardIdentity) {
-        playerRecovery.current.attempts = Math.max(1, playerRecovery.current.attempts);
-        playerRecovery.current.mode = 'standard';
-        playerRecovery.current.modeAttempts = 0;
-        setPlayerRecoveryMessage(`${failure.message} Đang chuyển sang player tiêu chuẩn…`);
-        setPlayerIssue('');
-        markCurrentPlaybackIssue('retrying', `${failure.message} Đang thử player tiêu chuẩn.`, code);
-        reportPlaybackDiagnostic('fallback', state, { errorCode: code });
-        playerFailureTimer.current = window.setTimeout(() => setPlayerEmbedMode('standard'), 1200);
-        return;
-      }
-      const modeMessage = playerEmbedMode === 'standard'
-        ? `${failure.message} Player tiêu chuẩn không hoạt động; đang quay lại chế độ riêng tư…`
-        : `${failure.message} Đang thử tải lại player riêng tư…`;
-      recoverPlayerRef.current(modeMessage, state, 'error', 'retry_current');
+      recoverPlayerRef.current(failure.message + ' Đang thử lại player cục bộ…', state, 'error');
       return;
     }
     nonRetryablePlayerVideo.current = videoId;
     setPlayerRecoveryMessage('');
-    markCurrentPlaybackIssue('failed', failure.message, code);
-    setPlayerIssue(isPlaybackCoordinator ? `${failure.message} Syncbox sẽ tự chuyển bài.` : failure.message);
-    if (isPlaybackCoordinator && skippedFailedVideo.current !== videoId) {
-      skippedFailedVideo.current = videoId;
-      playerFailureTimer.current = window.setTimeout(() => {
-        void skip('off', `tự bỏ qua “${playback.video?.title ?? 'video'}” · ${failure.message}`, true);
-      }, 3500);
-    }
+    setPlayerIssue(failure.message + ' Bạn có thể thử chế độ khác hoặc chủ động bỏ qua bài.');
+    // A local embed failure does not prove that other listeners cannot play it.
+
   }
 
   async function submitChat(event: FormEvent) {
@@ -2075,21 +2007,32 @@ function RoomPage({ roomId }: { roomId: string }) {
           <div className="video-stage" ref={videoStageRef}>
             {playback.video ? (
               <YouTubePlayer
-                key={`${playerAttempt}-${playerEmbedMode}`}
+                key={`${playback.video.id}-${playerAttempt}-${playerEmbedMode}`}
                 ref={playerRef}
                 videoId={playback.video.id}
                 startSeconds={expectedPosition(playback, serverOffset)}
-                autoPlay={playback.status === 'playing' || (playback.reason === 'queue' && canControlPlayback)}
+                autoPlay={playback.status === 'playing' || (playback.reason === 'queue' && isPlaybackCoordinator)}
                 playbackRate={playback.playbackRate ?? 1}
                 embedMode={playerEmbedMode}
                 onPlaybackRates={setAvailablePlaybackRates}
                 onReady={conformPlayer}
                 onCued={handlePlayerCued}
                 onPlaying={handlePlayerPlaying}
+                onState={(state, videoId) => {
+                  if (videoId !== playback.video?.id) return;
+                  const player = playerRef.current;
+                  resilience.current.observe({ state, position: player?.currentTime() ?? 0, loaded: player?.loadedFraction() ?? 0 }, performance.now());
+                  if (state === 3 && performance.now() - lastBufferDiagnostic.current > 15000) {
+                    lastBufferDiagnostic.current = performance.now();
+                    reportPlaybackDiagnosticRef.current('buffering', state);
+                  }
+                }}
                 onEnded={handlePlayerEnded}
                 onError={handlePlayerError}
                 onAutoplayBlocked={() => {
+                  needsActivationRef.current = true;
                   setNeedsActivation(true);
+                  window.clearTimeout(playerFailureTimer.current);
                   reportPlaybackDiagnosticRef.current('autoplay_blocked', playerRef.current?.state() ?? -1);
                 }}
                 onUnavailable={handlePlayerUnavailable}
@@ -2098,7 +2041,7 @@ function RoomPage({ roomId }: { roomId: string }) {
               <div className="empty-player"><div><ListMusic size={34} /><span>Chọn bài đầu tiên cho cả phòng</span><small>Tìm video hoặc dán liên kết trong hàng đợi.</small><button className="empty-player-add" onClick={() => { openSidePanel('queue'); requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.queue-panel .search-box input')?.focus()); }}><Search size={16} /> Tìm và thêm bài</button></div></div>
             )}
             {needsActivation && playback.video && (
-              <button className="activation-overlay" onClick={() => { playerRef.current?.activate(); setNeedsActivation(false); }}><Volume2 /> Bấm để tiếp tục phát</button>
+              <button className="activation-overlay" onClick={() => { needsActivationRef.current = false; resilience.current.deferSync(performance.now()); playerRef.current?.activate(); setNeedsActivation(false); }}><Volume2 /> Bấm để tiếp tục phát</button>
             )}
             {playerRecoveryMessage && !playerIssue && playback.video && (
               <div className="player-recovering" role="status"><LoaderCircle className="spin" /> <span>{playerRecoveryMessage}</span></div>
@@ -2109,7 +2052,9 @@ function RoomPage({ roomId }: { roomId: string }) {
                 <strong>Không tải được video</strong>
                 <span>{playerIssue}</span>
                 <div>
-                  <button onClick={retryPlayer}><RefreshCw /> Tải lại player</button>
+                  <button onClick={() => retryPlayer()}><RefreshCw /> Tải lại player</button>
+                  <button onClick={() => retryPlayer(playerEmbedMode === 'private' ? 'standard' : 'private')}>{playerEmbedMode === 'private' ? 'Thử chế độ tương thích' : 'Về chế độ riêng tư'}</button>
+                  <button onClick={() => { void navigator.clipboard.writeText(JSON.stringify(playbackReport(), null, 2)).then(() => showNotice('Đã sao chép chẩn đoán player.')).catch(() => showNotice('Trình duyệt chưa cho phép sao chép.', 'error')); }}>Sao chép chẩn đoán</button>
                   {canControlPlayback && <button onClick={skipFailedVideo}><SkipForward /> Bỏ qua bài</button>}
                   <a href={`https://www.youtube.com/watch?v=${encodeURIComponent(playback.video.id)}`} target="_blank" rel="noreferrer">Mở trên YouTube</a>
                 </div>
@@ -2441,8 +2386,8 @@ function RoomPage({ roomId }: { roomId: string }) {
               </article>
               <article className={playerConnectionState === 'idle' ? 'idle' : playerConnectionState === 'error' ? 'error' : playerConnectionState === 'attention' || playerConnectionState === 'loading' ? 'loading' : 'ok'}>
                 <i /><div><strong>YouTube Player</strong><span>{playerConnectionState === 'idle' ? 'Chưa có bài đang phát' : playerConnectionState === 'error' ? playerIssue : playerConnectionState === 'attention' ? 'Trình duyệt đang chờ bạn bật âm thanh' : playerConnectionState === 'loading' ? 'Đang tải và đồng bộ player' : 'Player đã sẵn sàng'}</span></div>
-                {(playerConnectionState === 'error' || playerConnectionState === 'loading') && playback.video && <button onClick={retryPlayer}><RefreshCw size={13} /> Thử lại</button>}
-                {playerConnectionState === 'attention' && <button onClick={() => { playerRef.current?.activate(); setNeedsActivation(false); }}><Volume2 size={13} /> Bật âm thanh</button>}
+                {(playerConnectionState === 'error' || playerConnectionState === 'loading') && playback.video && <button onClick={() => retryPlayer()}><RefreshCw size={13} /> Thử lại</button>}
+                {playerConnectionState === 'attention' && <button onClick={() => { needsActivationRef.current = false; resilience.current.deferSync(performance.now()); playerRef.current?.activate(); setNeedsActivation(false); }}><Volume2 size={13} /> Bật âm thanh</button>}
               </article>
               <article className={voiceState === 'idle' ? 'idle' : voiceState === 'error' ? 'error' : voiceState === 'joining' || voiceState === 'reconnecting' ? 'loading' : 'ok'}>
                 <i /><div><strong>Voice Lounge</strong><span>{voiceState === 'idle' ? 'Chưa tham gia voice' : voiceState === 'joining' ? 'Đang tham gia voice' : voiceState === 'reconnecting' ? 'Đang tự kết nối lại' : voiceState === 'error' ? voiceError || 'Kết nối voice gặp lỗi' : 'Voice đã kết nối'}</span></div>
@@ -2459,7 +2404,11 @@ function RoomPage({ roomId }: { roomId: string }) {
               </dl>
               {diagnosticSummary.total === 0 && <p>Chưa có đủ dữ liệu. Thống kê sẽ xuất hiện khi phòng bắt đầu phát nhạc.</p>}
             </div>
-            <div className="connection-note"><ShieldCheck size={15} /><span>{backendLabel} tự nối lại và đồng bộ thành viên; player tự fallback rồi tải lại cục bộ tối đa 3 lần; voice tự kết nối lại tối đa 2 lần trước khi cần thao tác thủ công.</span></div>
+            <div className="fc-actions">
+              <button onClick={() => { void navigator.clipboard.writeText(JSON.stringify(playbackReport(), null, 2)).then(() => showNotice('Đã sao chép chẩn đoán player.')).catch(() => showNotice('Trình duyệt chưa cho phép sao chép.', 'error')); }}>Sao chép chẩn đoán player</button>
+              <a href="#/diagnostics/youtube" target="_blank" rel="noreferrer">Mở phép thử YouTube</a>
+            </div>
+            <div className="connection-note"><ShieldCheck size={15} /><span>{backendLabel} tự nối lại; player thử lại có giới hạn khi không còn tiến triển, không tự đổi từ riêng tư sang tương thích. Voice tự kết nối lại tối đa 2 lần trước khi cần thao tác thủ công.</span></div>
           </section>
         </div>
       )}

@@ -378,7 +378,9 @@ export default {
             return reply({ error: 'Invalid update' }, 400);
           room = roomFromPath(Object.keys(value.changes)[0] || '');
           target = 'https://hub/write';
-          body = JSON.stringify({ changes: value.changes, createOnly: value.createOnly === true });
+          if (value.startPlayback && (!Number.isFinite(value.startPlayback.revision) || typeof value.startPlayback.videoId !== 'string' || !/^[\w-]{11}$/.test(value.startPlayback.videoId)))
+            return reply({ error: 'Invalid playback start condition' }, 400);
+          body = JSON.stringify({ changes: value.changes, createOnly: value.createOnly === true, startPlayback: value.startPlayback });
           const key = await hash('write:' + uid);
           const allowed =
             await sql`INSERT INTO syncbox_private.rate_limits(fingerprint,window_id,requests) VALUES(${key},${window},1) ON CONFLICT(fingerprint,window_id) DO UPDATE SET requests=syncbox_private.rate_limits.requests+1 WHERE syncbox_private.rate_limits.requests<120 RETURNING requests`;

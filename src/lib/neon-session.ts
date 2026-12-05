@@ -1,3 +1,4 @@
+import { tracePlayback } from './playback-trace';
 const base = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 export const sessionKey = 'syncbox:neon:pilot-session';
 export interface NeonSession {
@@ -53,6 +54,7 @@ export async function ensureNeonSession(): Promise<NeonSession> {
 }
 export async function neonRequest<T>(path: string, body?: unknown): Promise<T> {
   const session = await ensureNeonSession();
+  const startedAt = performance.now();
   const response = await fetch(session.endpoint + path, {
     method: body === undefined ? 'GET' : 'POST',
     headers: {
@@ -60,7 +62,11 @@ export async function neonRequest<T>(path: string, body?: unknown): Promise<T> {
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  }).catch(error => {
+    tracePlayback('room_request_failed', { kind: path.startsWith('/api/data') ? (body === undefined ? 'read' : 'write') : 'other', milliseconds: Math.round(performance.now() - startedAt) });
+    throw error;
   });
+  tracePlayback('room_request', { kind: path.startsWith('/api/data') ? (body === undefined ? 'read' : 'write') : 'other', milliseconds: Math.round(performance.now() - startedAt), status: response.status });
   const value = await response.json();
   if (!response.ok) throw Error(value.error || 'Neon request failed');
   return value as T;

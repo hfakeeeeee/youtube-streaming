@@ -351,3 +351,64 @@ npm run typecheck
 - YouTube IFrame có thể vẫn hiển thị quảng cáo do YouTube phân phối.
 - SponsorBlock là dữ liệu cộng đồng và có thể không tồn tại cho mọi video.
 - Firebase config phía frontend không phải server secret; quyền truy cập dữ liệu được bảo vệ bằng Authentication và Database Rules.
+
+## Player trên mạng chậm hoặc có bộ lọc
+
+Bản production dùng Neon; xem `neon/PRODUCTION_REPORT.md` và workflow thay vì
+chỉ dựa vào hướng dẫn Firebase phía trên. Khi chạy local với Neon, dùng
+`npm run dev:neon` cùng cấu hình public trong `.env.neon.local`.
+
+- Player mặc định dùng nocookie. Giá trị mode cũ trong sessionStorage được bỏ
+  qua; lựa chọn tương thích chủ động mới có hiệu lực tối đa 30 phút trong phiên.
+- Tải lại giữ nguyên chế độ. Player riêng tư không tự chuyển sang youtube.com
+  vì buffering/timeout. Chế độ tương thích có nút quay lại riêng tư và có thể
+  tự quay lại khi lỗi khởi tạo; đây không phải bảo đảm vượt bộ lọc mạng.
+- Tự đồng bộ chỉ khi đang phát: chờ ổn định 3 giây, lệch hơn 2,5 giây liên tục
+  2 giây, cách nhau ít nhất 8 giây giữa các lần sửa. Lệnh tua của người dùng và
+  SponsorBlock vẫn áp dụng riêng. Không đổi tốc độ phát để sửa độ lệch.
+- Recovery chờ 30 giây không tiến triển cả vị trí lẫn tỷ lệ nạp; tối đa hai
+  lần tự thử lại mỗi chế độ, backoff 1,5/4 giây. Chỉ phát ổn định 30 giây mới
+  reset ngân sách tự retry. Lỗi local không tự bỏ bài cho cả phòng.
+- Coordinator xác nhận lúc bắt đầu bài. Neon Worker kiểm tra video/revision
+  trong hàng đợi xử lý tuần tự của phòng; Firebase fallback dùng transaction.
+  Khi phát hành, cần cập nhật Worker trước frontend để kích hoạt guard này.
+  Không cần migration SQL, thay đổi schema hay di chuyển dữ liệu.
+
+Chẩn đoán:
+
+- Giữ `#/diagnostics/firebase` để đo endpoint Firebase trên mạng đang dùng.
+- `#/diagnostics/youtube` chỉ tải player sau khi bấm **Tải player thử**; bấm
+  **Phát thử** để kiểm tra media, rồi tải báo cáo JSON. Trang không join phòng,
+  tạo danh tính hay ghi Neon. HTTP status/body của iframe không thể đọc từ
+  parent; timeout không được tự gán là chặn Music.
+- Trong phòng, mở trạng thái kết nối để **Sao chép chẩn đoán player** của đúng
+  tab gặp lỗi. Báo cáo có thời gian API/player, buffering, drift/seek/reload và
+  độ trễ request/WebSocket Neon. Bộ nhớ vòng tối đa 240 sự kiện, lấy mẫu vị trí
+  mỗi 5 giây; không lưu cookie, token, nội dung chat hay signed media URLs.
+- Báo cáo chỉ phản ánh tab và mạng đang đo. Phát được ở máy nhà không chứng
+  minh máy công ty đã hết chặn; `ready` cũng chưa chứng minh media đã phát.
+
+Kiểm thử local:
+
+```powershell
+npm test
+npm run test:migration
+npm run test:player
+npm run lint
+npm run typecheck --prefix worker
+npm run build:neon
+node scripts/verify-backend-build.mjs neon dist-neon
+npm run build
+node scripts/verify-backend-build.mjs firebase dist
+```
+
+`test:player` tự chạy Vite Neon trên localhost:5173 (cổng cần trống), mock toàn
+bộ YouTube/HTTP/WebSocket của phòng, không ghi dữ liệu production. Windows dùng
+Chrome tại đường dẫn mặc định; Linux/macOS cần `npx playwright install chromium`.
+Test handler Durable Object dùng runtime/database giả, thực thi handler thật để
+kiểm tra concurrent/stale startup và quyền truy cập.
+
+Phép thử YouTube thật là tùy chọn: chạy `npm run dev:neon`, rồi ở terminal khác
+chạy `node scripts/probe-youtube-player.mjs`. Script chỉ mở trang chẩn đoán,
+phát video mẫu và lưu báo cáo/ảnh vào `.migration/`; không kiểm chứng chất lượng
+âm thanh trên phần cứng hoặc kết nối của mạng công ty.

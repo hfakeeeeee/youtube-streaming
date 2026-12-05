@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { database, mutateRoom, readPath, roomFromPath, roomReader, type RoomEnv } from './room-store';
 import { pathSegments } from './room-policy';
+import { canStartQueuedPlayback, type PlaybackStartExpectation } from '../../src/lib/playback-start';
 
 interface Attachment {
   uid: string;
@@ -176,7 +177,18 @@ export class SyncboxRoom extends DurableObject<HubEnv> {
         const body = (await request.json()) as {
           changes: Record<string, unknown>;
           createOnly?: boolean;
+          startPlayback?: PlaybackStartExpectation;
         };
+        if (body.startPlayback) {
+          const path = `rooms/${room}/playback`;
+          if (Object.keys(body.changes).length !== 1 || !Object.hasOwn(body.changes, path))
+            return Response.json({ error: 'Invalid playback start' }, { status: 400 });
+          const current = await readPath(this.env, uid, path);
+          // This check and the mutation run inside the room's serial queue.
+          // A second coordinator or a stale PLAYING callback cannot rebase it.
+          if (!canStartQueuedPlayback(current, body.startPlayback))
+            return Response.json({ committed: false, serverTime: Date.now() });
+        }
         const result = await mutateRoom(this.env, uid, body.changes, body.createOnly === true);
         if (result.committed) {
           this.ctx.waitUntil(this.serial(() => this.publish(result.paths)));
